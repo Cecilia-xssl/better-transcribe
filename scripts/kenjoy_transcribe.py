@@ -225,8 +225,8 @@ def main() -> int:
         try:
             rp = kc.ensure_docx(rp0)   # .doc/.pdf 自动转 .docx
         except Exception as e:
-            print(f"转换失败 {rp0.name}：{e}", file=sys.stderr)
-            return 1
+            print(f"转换失败 {rp0.name}：{e}（跳过，继续下一份）", file=sys.stderr)
+            continue
         fctx = fx.make_ctx(stem=rp0.stem, name=rp0.name, idx=ri)
 
         def build_fields(page_no: int) -> dict:

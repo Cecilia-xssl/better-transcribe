@@ -247,7 +247,43 @@ def pdf_to_docx(pdf_path, out_path=None, keep_drawings: bool = True) -> Path:
 
     n_paras = sum(len(ln) for ln in pages_lines)
     if n_paras == 0:
-        raise RuntimeError(f"PDF 无可提取文本（可能是纯图片扫描件）：{src}")
+        # 无文本 PDF（乐谱/扫描件/纯图形）：降级为图页——矢量组→SVG、
+        # 无矢量→整页位图，交图像描摹通道（绘制图像开关）不再报错中断。
+        print(f"  [pdfconv] 无文本 PDF，降级为图页：{src.name}")
+        out = Path(out_path) if out_path else src.with_suffix(".docx")
+        document = Document()
+        doc2 = fitz.open(str(src))
+        for page in doc2:
+            draws = [(svg, gbox) for svg, gbox, _pb in _page_drawings(page)] if keep_drawings else []
+            if draws:
+                slots2 = _assign_drawings([], draws)
+                for key, items in slots2.items():
+                    import re as _re
+                    ds, (bx0, by0, bx1, by1) = [], (1e18, 1e18, -1e18, -1e18)
+                    for _dc, svg, gb in items:
+                        m = _re.search(r'd="([^"]*)"', svg)
+                        if m:
+                            ds.append(m.group(1))
+                        bx0 = min(bx0, gb[0]); by0 = min(by0, gb[1])
+                        bx1 = max(bx1, gb[2]); by1 = max(by1, gb[3])
+                    bw, bh = max(bx1 - bx0, 1.0), max(by1 - by0, 1.0)
+                    merged = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="%.3f %.3f %.3f %.3f">'
+                              '<path d="%s" fill="none" stroke="black" stroke-width="1"/></svg>'
+                              % (bx0, by0, bw, bh, " ".join(ds)))
+                    _add_svg_picture(document, merged.encode("utf-8"), (bx0, by0, bx1, by1))
+            else:
+                pix = page.get_pixmap(dpi=150)
+                png_bytes = pix.tobytes("png")
+                import io as _io2
+                from docx.shared import Mm as _Mm
+                pr = page.rect
+                pw_mm = pr.width * 25.4 / 72.0
+                ph_mm = pr.height * 25.4 / 72.0
+                _p = document.add_paragraph()
+                _p.add_run().add_picture(_io2.BytesIO(png_bytes), width=_Mm(pw_mm), height=_Mm(ph_mm))
+        doc2.close()
+        document.save(str(out))
+        return out
 
     out = Path(out_path) if out_path else src.with_suffix(".docx")
     document = Document()
