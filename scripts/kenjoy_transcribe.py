@@ -191,7 +191,7 @@ def main() -> int:
             return 1
         reports = sorted(
             r for r in Path(args.report_dir).iterdir()
-            if r.suffix.lower() in {".docx", ".doc", ".pdf", ".xlsx", ".xlsm", ".xmind"} and r.is_file()
+            if r.suffix.lower() in {".docx", ".doc", ".pdf", ".xlsx", ".xlsm", ".xmind", ".musicxml", ".mxl", ".xml"} and r.is_file()
         )
         skips = args.skip if args.skip is not None else [str(s) for s in (td.get("skip") or [])]
         skips = [s for s in skips if s]
@@ -241,6 +241,32 @@ def main() -> int:
 
         used_fields = {k: v for k, v in build_fields(1).items() if v}
         print(f"  栏位[{ri}] {used_fields}")
+
+        _sfx = rp0.suffix.lower()
+        if _sfx in (".musicxml", ".mxl") or (_sfx == ".xml"):
+            # 乐谱：MusicXML 手绘五线谱直绘进正文区（超长按行分页）
+            import math as _math
+            import musicxml
+            if _sfx == ".xml" and not musicxml.is_musicxml(rp0):
+                print(f"  {ri}. {rp0.stem}：XML 非乐谱格式，跳过", file=sys.stderr)
+                continue
+            score = musicxml.parse_musicxml(rp0)
+            ctx_r = make_ctx()
+            bx, by, bw, bh = boxes[0]
+            musicxml.draw_score(ctx_r, score, bx, by, bw, bh * 999)  # 排全部行，下面按页切
+            sc = list(ctx_r.strokes)
+            th = musicxml.estimate_score_h(score, bw)
+            n_pg = max(1, int(_math.ceil(th / max(bh, 1.0))))
+            for pi in range(n_pg):
+                lo, hi = by + pi * bh, by + (pi + 1) * bh
+                hd = fill_sheet(tpl, make_ctx(), build_fields(pi + 1), jitter=args.jitter, page_no=pi + 1)
+                pg = hd + [s for s in sc if s.points and lo <= s.points[0][1] < hi]
+                report_page_lists.append([pg])
+                batch_pages.append(pg)
+                page_labels.append(f"{ri}/{len(reports)} {rp0.stem[:18]} 第{pi + 1}页")
+                page_meta.append((ri, pi + 1))
+            print(f"  {ri}. {rp0.stem} → {n_pg} 页（乐谱），笔画 {len(sc)}")
+            continue
 
         if rp0.suffix.lower() == ".xmind":
             # 思维导图：树结构直绘进正文区（单页）

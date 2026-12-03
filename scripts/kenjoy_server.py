@@ -204,7 +204,7 @@ def _queue_fill_dir(directory: str, skips: list) -> int:
     """目录下 doc/docx/pdf（跳过后）按名序追加入队列（幂等）。返回新增数。"""
     try:
         files = sorted(p for p in Path(directory).iterdir()
-                       if p.suffix.lower() in (".docx", ".doc", ".pdf") and p.is_file())
+                       if p.suffix.lower() in (".docx", ".doc", ".pdf", ".musicxml", ".mxl", ".xml") and p.is_file())
     except Exception:
         return 0
     q = _queue_load()
@@ -505,7 +505,7 @@ class Handler(BaseHTTPRequestHandler):
                 n = 0
                 for f in fs:
                     name = Path(str(f.get("name") or "")).name  # 防路径穿越
-                    if not name.lower().endswith((".docx", ".doc", ".pdf", ".xlsx", ".xlsm", ".xmind")):
+                    if not name.lower().endswith((".docx", ".doc", ".pdf", ".xlsx", ".xlsm", ".xmind", ".musicxml", ".mxl", ".xml")):
                         continue
                     (dest / name).write_bytes(base64.b64decode(f.get("data") or ""))
                     written.append(str(dest / name))
