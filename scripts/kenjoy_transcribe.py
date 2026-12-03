@@ -47,7 +47,8 @@ def render_pages(pages, width: float, height: float, out_png: Path, scale: int =
     im.save(out_png)
 
 
-def render_one_page(strokes, width: float, height: float, out_png: Path, scale: int = 4) -> None:
+def render_one_page(strokes, width: float, height: float, out_png: Path, scale: int = 12) -> None:
+    """高清渲染：scale=像素/mm（12 ≈ 300dpi）。"""
     from PIL import Image, ImageDraw
 
     W = int(width * scale)
@@ -55,10 +56,11 @@ def render_one_page(strokes, width: float, height: float, out_png: Path, scale: 
     im = Image.new("L", (W, H), 255)
     dr = ImageDraw.Draw(im)
     dr.rectangle([0, 0, W - 1, H - 1], outline=120)
+    lw = max(2, scale // 3)   # 线宽随分辨率缩放（防高 dpi 下笔画纤细）
     for s in strokes:
         pts = [(x * scale, y * scale) for x, y in s.points]
         if len(pts) >= 2:
-            dr.line(pts, fill=0, width=2)
+            dr.line(pts, fill=0, width=lw)
     im.save(out_png)
 
 
