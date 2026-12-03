@@ -148,10 +148,21 @@ def main() -> int:
                     help="跳过启动前的人工确认（网页/自动化用）")
     ap.add_argument("--verify-dot", action=argparse.BooleanOptionalAction, default=None,
                     help="开始前画定位点并暂停校验（默认取模板 verify_dot）")
+    ap.add_argument("--tpl-list", default="",
+                    help="每份文件的模板名（逗号分隔，与 --file 顺序对齐；空项=照抄）")
     ap.add_argument("--out")
     args = ap.parse_args()
 
-    # 模板与字库
+    # 模板与字库（默认模板=机器参数/纸张基准；逐文件可换模板库里的其他模板）
+    TPL_LIB = Path.home() / ".KenjoyDraw" / "mimo-outbox" / "templates"
+
+    def load_tpl_named(name: str) -> dict:
+        if name in ("", "默认", "default"):
+            p = TEMPLATES / "scau-report-16k.json"
+        else:
+            p = TPL_LIB / (name + ".json")
+        return json.loads(p.read_text(encoding="utf-8"))
+
     tpath = TEMPLATES / "scau-report-16k.json"
     td = json.loads(tpath.read_text(encoding="utf-8"))
     err = fx.validate_slots(td)  # 公式先校验（防写到纸上才发现语法错）
@@ -222,6 +233,28 @@ def main() -> int:
     report_page_lists = []  # 每份报告的完整页列表（未裁剪），用于逐页预览
     print(f"共 {len(reports)} 份报告，字库 {font_path.name}，抖动 {args.jitter}\n")
     for ri, rp0 in enumerate(reports, 1):
+        # 逐文件模板：空=照抄（无栏位表头，内容铺满纸面）
+        _tpl_names = [x.strip() for x in (args.tpl_list or "").split(",")]
+        tname = _tpl_names[ri - 1] if ri - 1 < len(_tpl_names) else "默认"
+        copy_mode = (tname == "")
+        if copy_mode:
+            td_i = json.loads(tpath.read_text(encoding="utf-8"))
+            tpl_i = PaperTemplate.from_dict(td_i)
+            _pw, _ph = float(td_i.get("paper_w", 190.0)), float(td_i.get("paper_h", 263.0))
+            boxes = [(5.0, 5.0, _pw - 10.0, _ph - 10.0)] * args.pages_per_report
+            print(f"  模式：照抄（内容铺纸，无表头栏位）")
+        else:
+            td_i = load_tpl_named(tname)
+            err_i = fx.validate_slots(td_i)
+            if err_i:
+                print(f"模板「{tname}」公式错：{err_i}（跳过 {rp0.name}）", file=sys.stderr)
+                continue
+            tpl_i = PaperTemplate.from_dict(td_i)
+            _bb = td_i["body"]
+            boxes = [(float(_bb["x"]), float(_bb["y"]), float(_bb["w"]), float(_bb["h"]))] * args.pages_per_report
+            print(f"  模式：模板「{tname}」")
+        td, tpl = td_i, tpl_i   # build_fields/fill_sheet 闭包取用
+
         try:
             rp = kc.ensure_docx(rp0)   # .doc/.pdf 自动转 .docx
         except Exception as e:
@@ -241,8 +274,9 @@ def main() -> int:
                 f["题目"] = rp0.stem  # 兼容：题目留空=文件名
             return f
 
-        used_fields = {k: v for k, v in build_fields(1).items() if v}
-        print(f"  栏位[{ri}] {used_fields}")
+        if not copy_mode:
+            used_fields = {k: v for k, v in build_fields(1).items() if v}
+            print(f"  栏位[{ri}] {used_fields}")
 
         _sfx = rp0.suffix.lower()
         if _sfx in (".musicxml", ".mxl") or (_sfx == ".xml"):
@@ -261,7 +295,7 @@ def main() -> int:
             n_pg = max(1, int(_math.ceil(th / max(bh, 1.0))))
             for pi in range(n_pg):
                 lo, hi = by + pi * bh, by + (pi + 1) * bh
-                hd = fill_sheet(tpl, make_ctx(), build_fields(pi + 1), jitter=args.jitter, page_no=pi + 1)
+                hd = [] if copy_mode else fill_sheet(tpl, make_ctx(), build_fields(pi + 1), jitter=args.jitter, page_no=pi + 1)
                 pg = hd + [s for s in sc if s.points and lo <= s.points[0][1] < hi]
                 report_page_lists.append([pg])
                 batch_pages.append(pg)
@@ -276,7 +310,7 @@ def main() -> int:
             tree = mindmap.parse_xmind(rp0)
             ctx_r = make_ctx()
             bx, by, bw, bh = boxes[0]
-            hd = fill_sheet(tpl, ctx_r, build_fields(1), jitter=args.jitter, page_no=1)
+            hd = [] if copy_mode else fill_sheet(tpl, ctx_r, build_fields(1), jitter=args.jitter, page_no=1)
             mindmap.draw_tree(ctx_r, tree, bx, by, bw, bh)
             page = hd + list(ctx_r.strokes)
             report_page_lists.append([page])
@@ -288,8 +322,9 @@ def main() -> int:
 
         def render(ctx_r: Ctx):
             # 每页各自的栏位笔画：写入页规则分发（pages/enabled）+ 公式逐页求值
-            heads = {pn: fill_sheet(tpl, ctx_r, build_fields(pn), jitter=args.jitter, page_no=pn)
-                     for pn in range(1, args.pages_per_report + 1)}
+            heads = ({pn: [] for pn in range(1, args.pages_per_report + 1)} if copy_mode else
+                     {pn: fill_sheet(tpl, ctx_r, build_fields(pn), jitter=args.jitter, page_no=pn)
+                      for pn in range(1, args.pages_per_report + 1)})
             r = layout_docx(rp, font, ctx_r, potrace_exe=None,
                             max_pages=args.pages_per_report, boxes=boxes,
                             skip_first_para=True)

@@ -163,6 +163,9 @@ def _task_args(body: dict) -> list[str]:
         args: list[str] = []
         for item in q:
             args += ["--file", str(item["path"])]
+        tlist = ",".join(str(x.get("tpl") or "") for x in q)
+        if any(str(x.get("tpl") or "") for x in q):
+            args += ["--tpl-list", tlist]
         return args
     d = (body.get("dir") or DEFAULT_DIR).strip()
     args = ["--report-dir", d]
@@ -524,7 +527,8 @@ class Handler(BaseHTTPRequestHandler):
             for p in (body.get("paths") or []):
                 sp = str(p)
                 if sp and sp not in have and Path(sp).is_file():
-                    q.append({"path": sp, "name": Path(sp).stem})
+                    q.append({"path": sp, "name": Path(sp).stem,
+                              "tpl": str(body.get("tpl") or "")})
                     have.add(sp)
                     n += 1
             _queue_save(q)
@@ -542,6 +546,32 @@ class Handler(BaseHTTPRequestHandler):
         elif op == "queue-clear":
             _queue_save([])
             self._json({"ok": True, "count": 0})
+        elif op == "queue-set-tpl":
+            try:
+                i = int(body.get("index", -1))
+            except (TypeError, ValueError):
+                i = -1
+            q = _queue_load()
+            if 0 <= i < len(q):
+                q[i]["tpl"] = str(body.get("tpl") or "")
+                _queue_save(q)
+                self._json({"ok": True})
+            else:
+                self._json({"ok": False, "err": "bad index"})
+        elif op == "tpl-list":
+            lib = OUTBOX / "templates"
+            names = [p.stem for p in sorted(lib.glob("*.json"))] if lib.exists() else []
+            self._json({"ok": True, "names": ["", "默认"] + names})
+        elif op == "tpl-save-as":
+            name = re.sub(r"[^\w\u4e00-\u9fff.-]", "_", str(body.get("name") or ""))[:60].strip(". ")
+            if not name:
+                self._json({"ok": False, "err": "缺少名称"})
+                return
+            lib = OUTBOX / "templates"
+            lib.mkdir(parents=True, exist_ok=True)
+            src = _load_template()
+            (lib / (name + ".json")).write_text(json.dumps(src, ensure_ascii=False, indent=2), encoding="utf-8")
+            self._json({"ok": True, "name": name})
         elif op == "queue-reorder":
             order = [str(p) for p in (body.get("paths") or []) if p]
             q = _queue_load()

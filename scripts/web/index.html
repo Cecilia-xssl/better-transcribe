@@ -85,6 +85,12 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
 .pcard.c1{transform:rotate(-1deg);top:0;overflow:hidden}
 .pcard.c1 img{width:100%;height:100%;object-fit:cover;display:block}
 .pile-cards .wm{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:32px;font-weight:700;color:rgba(28,33,40,.15);pointer-events:none;letter-spacing:1px}
+.tplbadge{position:absolute;right:2px;bottom:2px;z-index:3;padding:1px 6px;border-radius:8px;font-size:10px;
+  background:#eef2ff;color:#3538cd;border:1px solid #c7d2fe;cursor:pointer;max-width:76px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tplbadge.on{background:#059669;color:#fff;border-color:#047857}
+.tplbadge:hover{filter:brightness(1.08)}
+#ctxmenu > div.cur{background:#e8f0fe;font-weight:600}
 .pile-name{margin-top:5px;font-size:12px;color:#344054;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pile-pages{font-size:11px;color:#98a2b3}
 .pile:hover .pcard.c1{border-color:#84adff}
@@ -306,6 +312,7 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
       <div class="hint" style="margin-top:4px">拖动标记/边框调整元件（自动吸附 0.5mm 网格）；拖方块手柄改宽度；空白处或框内拖动 = 平移视图；改动自动同步左侧数值</div>
       <div class="row">
         <button class="btn primary" onclick="saveDesign(false)">保存设计</button>
+        <button class="btn" onclick="tplSaveAs()">另存为模板</button>
         <button class="btn" onclick="exportDesign()">导出设计</button>
         <label class="btn" style="margin:0">导入设计 <input autocomplete="off" type="file" id="importFile" accept=".json,application/json" hidden onchange="importDesign()"></label>
       </div>
@@ -942,6 +949,38 @@ document.addEventListener('click', e => {
   const m = $('ctxmenu');
   if(m && !m.hidden && !e.target.closest('#ctxmenu')) m.hidden = true;
 });
+function tplPick(i, e){
+  e.stopPropagation();
+  const q = queueData[i];
+  if(!q) return;
+  api('tpl-list').then(j => {
+    const names = (j.names || []).map(n => {
+      const label = n === '' ? '照抄（无模板）' : (n === '默认' ? '默认模板' : n);
+      const sel = (q.tpl || '') === n ? ' class="cur"' : '';
+      return `<div${sel} onclick="tplSet(${i},'${n.replace(/'/g, "\'")}')">${label}</div>`;
+    }).join('');
+    const m = $('ctxmenu');
+    m.innerHTML = names;
+    m.hidden = false;
+    const mw = 170, mh = 220;
+    m.style.left = Math.min(e.clientX, innerWidth - mw) + 'px';
+    m.style.top = Math.min(e.clientY, innerHeight - mh) + 'px';
+  });
+}
+async function tplSet(i, name){
+  $('ctxmenu').hidden = true;
+  const j = await api('queue-set-tpl', {index: i, tpl: name});
+  if(!j.ok){ uiAlert('设置失败: ' + (j.err || '')); return; }
+  if(queueData[i]) queueData[i].tpl = name;
+  renderStacks();
+}
+async function tplSaveAs(){
+  const nm = await uiPrompt('另存当前模板为（存入模板库，供各文件绑定）', '');
+  if(nm == null || !nm.trim()) return;
+  const j = await api('tpl-save-as', {name: nm.trim()});
+  if(!j.ok){ uiAlert('保存失败: ' + (j.err || '')); return; }
+  uiAlert('已存入模板库：' + j.name + '（纸堆徽章处可为各文件绑定）');
+}
 async function ctxAct(op){
   const rows = slotRows().filter(tr => tr.classList.contains('selrow'));
   const m = $('ctxmenu'); if(m) m.hidden = true;
