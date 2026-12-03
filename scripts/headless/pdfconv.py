@@ -142,8 +142,9 @@ def _add_svg_picture(document, svg_bytes: bytes, gbox: tuple) -> str:
     h_pt = max(1.0, y1 - y0)
     img_w = w_pt * 25.4 / 72.0
     img_h = h_pt * 25.4 / 72.0
-    # 等比 clamp：不放大；最大 150x100mm（限正文区内）
-    scale = min(1.0, 150.0 / max(img_w, 0.1), 100.0 / max(img_h, 0.1))
+    # 等比 clamp：不放大；上限 200x250mm（纸面级）——曾限 150x100 会把
+    # 整页乐谱/图形压成小块（实证），排版端 _fit_box 自有正文区约束
+    scale = min(1.0, 200.0 / max(img_w, 0.1), 250.0 / max(img_h, 0.1))
     img_w = max(1.0, img_w * scale)
     img_h = max(0.5, img_h * scale)
 

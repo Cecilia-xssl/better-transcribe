@@ -75,12 +75,14 @@ def svg_to_strokes(data: bytes, box_w: float, box_h: float) -> list[list[tuple[f
     if not geoms:
         return []
 
-    # 画源矩形：viewBox（或 width/height）与内容凸包的并集 → 保证输出落在框内
+    # 画源矩形：有 viewBox 时即裁剪视窗（SVG 标准语义，path 可有窗外部分）；
+    # 无 viewBox 才回落到内容凸包。曾用"viewBox∪凸包"当源矩形——绝对坐标 SVG
+    # 会把源撑成整页、内容缩成角落（乐谱矢量组实证），故弃用并集。
     src = _viewbox_rect(root)
-    if hull:
+    if src is None and hull:
         xs = [p[0] for p in hull]
         ys = [p[1] for p in hull]
-        src = _rect_union(src, (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)))
+        src = (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
     if src is None or src[2] <= 0 or src[3] <= 0:
         return []
     sx, sy, sw, sh = src
