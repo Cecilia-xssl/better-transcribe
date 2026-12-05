@@ -575,7 +575,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 import io as _io3
                 import sys as _sys3
-                _sys3.insert(0, str(HEADLESS))
+                _sys3.path.insert(0, str(HEADLESS))
                 import kenjoy_common as _kc3
                 from gfont import GFont as _GF
                 from layout import Ctx as _Cx, draw_char as _dc
