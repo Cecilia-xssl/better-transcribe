@@ -166,6 +166,10 @@ def char_advance_mm(ctx: Ctx, ch: str, size_mm: float, hint=None) -> float:
 
 
 def draw_char(ctx: Ctx, ch: str, x: float, baseline_y: float, size_mm: float, hint=None) -> float:
+    st = getattr(ctx, "_mix_stats", None)
+    if st is not None:
+        k = "draw_hint" if hint is not None else "draw_nohint"
+        st[k] = st.get(k, 0) + 1
     """在基线位置画一个字，返回占用宽度 mm。"""
     import math
     import random
