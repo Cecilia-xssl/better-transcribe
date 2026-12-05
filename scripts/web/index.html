@@ -1087,6 +1087,7 @@ async function tplSet(i, name){
   if(!j.ok){ uiAlert('设置失败: ' + (j.err || '')); return; }
   if(queueData[i]) queueData[i].tpl = name;
   renderStacks();
+  autoPreview();   // 换模板=排版变，刷新预览
 }
 function mixToggle(){
   const el = $('fontMix');

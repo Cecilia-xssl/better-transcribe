@@ -9,6 +9,18 @@
   "draw_images": false,
   "offset_x": 0,
   "offset_y": 0,
+  "font": "苏一诺",
+  "font_mix": [
+    {
+      "name": "苏一诺",
+      "w": 75
+    },
+    {
+      "name": "",
+      "w": 25
+    }
+  ],
+  "body_pt": 11,
   "tilt_x": 0.75,
   "tilt_y": 0.25,
   "park_x": 210,

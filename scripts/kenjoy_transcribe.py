@@ -238,7 +238,7 @@ def main() -> int:
     page_labels = []  # 每页的人类标签（换纸提示）
     page_meta = []    # 每页 (报告序号, 报告内页号)，手动定位用
     report_page_lists = []  # 每份报告的完整页列表（未裁剪），用于逐页预览
-    print(f"共 {len(reports)} 份报告，字库 {font_path.name}，抖动 {args.jitter}\n")
+    print(f"共 {len(reports)} 份报告，默认字库 {font_path.name}（各文件可按模板覆盖），抖动 {args.jitter}\n")
     for ri, rp0 in enumerate(reports, 1):
         # 逐文件模板：空=照抄（无栏位表头，内容铺满纸面）
         _tpl_names = [x.strip() for x in (args.tpl_list or "").split(",")]
@@ -280,11 +280,11 @@ def main() -> int:
             _mp = kc.find_font(_mn, cfg)
             if _mp:
                 _mix_i.append((GFont(_mp), float(_mi.get("w") or 1)))
-        if _mix_i:
+        if len(_mix_i) > 1:
             font.font_mix = _mix_i
             print(f"  字库组合：{len(_mix_i)} 种")
         else:
-            font.font_mix = None
+            font.font_mix = _mix_i or None   # 单库即主字库，不另计组合
 
         try:
             rp = kc.ensure_docx(rp0)   # .doc/.pdf 自动转 .docx
