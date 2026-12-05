@@ -1369,7 +1369,10 @@ function updateSegs(){
   syncHandles();
   const d = mixData();
   const total = d.reduce((a, x) => a + x.w, 0) || 1;
-  d.forEach((x, k) => { x.el.style.background = MIX_COLORS[k % MIX_COLORS.length]; });   // 新段着色
+  d.forEach((x, k) => {
+    x.el.style.background = MIX_COLORS[k % MIX_COLORS.length];   // 新段着色
+    x.el.title = x.name || '(默认字库)';   // 同步原生提示（改段后曾显示旧名）
+  });
   requestAnimationFrame(() => {
     void bar.offsetWidth;
     requestAnimationFrame(() => {
