@@ -1112,10 +1112,12 @@ function renderMixBar(){
   // 过渡到目标宽（旧段左移压缩、新段从右长出）
   _mixPrevW = d.map(x => x.w / total * 100);
   requestAnimationFrame(() => {
+    void bar.offsetWidth;   // 强制 reflow：否则同帧改宽跳过过渡（无动画）
     [...bar.querySelectorAll('.mixseg')].forEach((s, k) => {
       const x = d[k];
       if(x) s.style.width = (x.w / total * 100) + '%';
     });
+    requestAnimationFrame(() => mixLabelsPlace());
   });
   if(!d.length){
     // 空条自动补一个默认段（不选中、着色）
@@ -1175,18 +1177,11 @@ function renderMixBar(){
           a.w = wa; b.w = sum - wa;
           a.el.dataset.w = a.w; b.el.dataset.w = b.w;
           const tot = segs.reduce((s, x) => s + x.w, 0);
-          const labs = $('mixLabels').querySelectorAll('span');
-          let acc = 0;
-          segs.forEach((x, k) => {
-            const wp = x.w / tot * 100;
-            x.el.style.width = wp + '%';
-            x.el.textContent = Math.round(wp) + '%';
-            if(labs[k]){
-              labs[k].style.left = acc + '%';
-              labs[k].style.width = wp + '%';
-            }
-            acc += wp;
+          segs.forEach(x => {
+            x.el.style.width = (x.w / tot * 100) + '%';
+            x.el.textContent = Math.round(x.w / tot * 100) + '%';
           });
+          mixLabelsPlace();
         };
         const up = () => {
           h.classList.remove('drag');
@@ -1218,6 +1213,20 @@ function mixAdd(e){
   });
 }
 const _fpCache = {};
+function mixLabelsPlace(){
+  // 标签中央对段中央：按段实际几何（含手柄负边距）定位
+  const bar = $('mixBar');
+  const barRect = bar.getBoundingClientRect();
+  const segs = bar.querySelectorAll('.mixseg');
+  const labs = $('mixLabels').querySelectorAll('span');
+  segs.forEach((s, k) => {
+    const r = s.getBoundingClientRect();
+    if(labs[k]){
+      labs[k].style.left = (r.left - barRect.left) + 'px';
+      labs[k].style.width = r.width + 'px';
+    }
+  });
+}
 function mixTipShow(seg, name, pct){
   const tip = $('mixTip');
   tip.hidden = false;
