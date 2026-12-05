@@ -1112,12 +1112,14 @@ function renderMixBar(){
   // 过渡到目标宽（旧段左移压缩、新段从右长出）
   _mixPrevW = d.map(x => x.w / total * 100);
   requestAnimationFrame(() => {
-    void bar.offsetWidth;   // 强制 reflow：否则同帧改宽跳过过渡（无动画）
-    [...bar.querySelectorAll('.mixseg')].forEach((s, k) => {
-      const x = d[k];
-      if(x) s.style.width = (x.w / total * 100) + '%';
+    void bar.offsetWidth;   // 强制 reflow：固化起始宽
+    requestAnimationFrame(() => {   // 下一帧再设目标：过渡必经两帧，否则跳过
+      [...bar.querySelectorAll('.mixseg')].forEach((s, k) => {
+        const x = d[k];
+        if(x) s.style.width = (x.w / total * 100) + '%';
+      });
+      requestAnimationFrame(() => mixLabelsPlace());
     });
-    requestAnimationFrame(() => mixLabelsPlace());
   });
   if(!d.length){
     // 空条自动补一个默认段（不选中、着色）
@@ -1141,8 +1143,15 @@ function renderMixBar(){
     seg.title = x.name || '(默认字库)';
     seg.addEventListener('click', () => {
       if(window._mixDragging){ return; }   // 拖节点不算选中
+      // 增量选中：只改高亮与气泡，不重建（防段宽动画抖一下）
       mixSel = i;
-      renderMixBar();
+      [...bar.querySelectorAll('.mixseg')].forEach((s, k) => s.classList.toggle('sel', k === i));
+      const pop = $('mixPop');
+      pop.hidden = false;
+      pop.classList.remove('out');
+      pop.style.left = (d.slice(0, i).reduce((a, x) => a + x.w, 0) + x.w / 2) / total * 100 + '%';
+      pop.querySelector('.delx').onclick = () => { mixSel = i; mixDelSel(); };
+      pop.querySelector('.minibtn').onclick = ev => { ev.stopPropagation(); mixChangeSel(ev); };
     });
     seg.addEventListener('mouseenter', () => mixTipShow(seg, x.name, Math.round(x.w / total * 100)));
     seg.addEventListener('mouseleave', () => { $('mixTip').hidden = true; });
