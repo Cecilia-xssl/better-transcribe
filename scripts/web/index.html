@@ -1052,7 +1052,7 @@ document.addEventListener('click', e => {
   if(m && !m.hidden && !e.target.closest('#ctxmenu')) m.hidden = true;
   // 气泡：焦点/点击离开条与气泡区即隐藏
   const pop = $('mixPop');
-  if(pop && !pop.hidden && !e.target.closest('.mixwrap')) mixPopHide();
+  if(pop && !pop.hidden && e.target.isConnected && !e.target.closest('.mixwrap')) mixPopHide();
 });
 function tplPick(i, e){
   e.stopPropagation();
@@ -1108,7 +1108,7 @@ function renderMixBar(){
   requestAnimationFrame(() => {
     [...bar.querySelectorAll('.mixseg')].forEach((s, k) => {
       const x = d[k];
-      if(x) s.style.width = 'calc(' + (x.w / total * 100) + '% - ' + (k < d.length - 1 ? 3 : 0) + 'px)';
+      if(x) s.style.width = (x.w / total * 100) + '%';
     });
   });
   if(!d.length){
@@ -1169,14 +1169,14 @@ function renderMixBar(){
           const tot = segs.reduce((s, x) => s + x.w, 0);
           const labs = $('mixLabels').children;
           segs.forEach((x, k) => {
-            x.el.style.width = 'calc(' + (x.w / tot * 100) + '% - 3px)';
+            x.el.style.width = (x.w / tot * 100) + '%';
             x.el.textContent = (x.name || '默认') + ' ' + Math.round(x.w / tot * 100) + '%';
             if(labs[k]){ labs[k].style.width = (x.w / tot * 100) + '%'; }
           });
         };
         const up = () => {
           h.classList.remove('drag');
-          window._mixDragging = false;
+          setTimeout(() => { window._mixDragging = false; }, 200);   // 覆盖后续 click，防误选中重排
           document.removeEventListener('pointermove', move);
           document.removeEventListener('pointerup', up);
           markPreviewDirty();
