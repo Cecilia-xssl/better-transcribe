@@ -899,7 +899,8 @@ def _draw_hf(ctx: Ctx, box: tuple[float, float, float, float],
 def layout_docx(docx_path: str | Path, font: GFont, ctx: Ctx | None = None,
                 potrace_exe: Path | None = None, max_pages: int = 1,
                 boxes: list[tuple[float, float, float, float]] | None = None,
-                skip_first_para: bool = False, with_headers: bool = True) -> LayoutResult:
+                skip_first_para: bool = False, with_headers: bool = True,
+                default_pt: float = 11.0) -> LayoutResult:
     """boxes: 逐页书写区域 (x, y, w, h) 列表（同一纸面坐标系）；None=按 ctx 边距单页。
 
     第 1 区域（如表纸正文区）写满后进入下一区域（换纸页），页与页之间由调用方插换纸暂停。
@@ -954,11 +955,11 @@ def layout_docx(docx_path: str | Path, font: GFont, ctx: Ctx | None = None,
         if child.tag == qn("w:p"):
             para = Paragraph(child, doc)
             # 文本/图片/形状/公式统一走段落 token 流（图片按行内原子随文排，超宽自动缩）
-            est = estimate_para_height(ctx, para, bw)
+            est = estimate_para_height(ctx, para, bw, default_pt=default_pt)
             if y + est > by + bh:
                 if overflow(force=True):
                     break
-            y = layout_paragraph(ctx, para, y, bx, bw)
+            y = layout_paragraph(ctx, para, y, bx, bw, default_pt=default_pt)
             overflow()
         elif child.tag == qn("w:tbl"):
             tbl = Table(child, doc)
@@ -967,7 +968,7 @@ def layout_docx(docx_path: str | Path, font: GFont, ctx: Ctx | None = None,
             if y + est_h > by + bh:
                 if overflow(force=True):
                     break
-            y = layout_table(ctx, tbl, y, bx, bw)
+            y = layout_table(ctx, tbl, y, bx, bw, default_pt=default_pt)
             overflow()
 
     # 拆页 → 逐页纸面裁剪（超出页底/页外的笔画丢弃，防悬空/撞机）

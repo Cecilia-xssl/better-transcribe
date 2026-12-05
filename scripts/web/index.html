@@ -88,6 +88,13 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
 .tplbadge{position:absolute;right:2px;bottom:2px;z-index:3;padding:1px 6px;border-radius:8px;font-size:10px;
   background:#eef2ff;color:#3538cd;border:1px solid #c7d2fe;cursor:pointer;max-width:76px;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mixbar{display:flex;height:36px;border:1px solid #d0d5dd;border-radius:6px;overflow:hidden;
+  user-select:none;margin-top:4px}
+.mixseg{display:flex;align-items:center;justify-content:center;font-size:11px;color:#fff;
+  overflow:hidden;white-space:nowrap;cursor:pointer;min-width:2px;text-shadow:0 1px 2px rgba(0,0,0,.35)}
+.mixseg.sel{outline:2px solid #1d4ed8;outline-offset:-2px}
+.mixhandle{width:5px;flex:0 0 5px;cursor:ew-resize;background:rgba(255,255,255,.55);z-index:2}
+.mixhandle:hover{background:#fff}
 .tplbadge.on{background:#059669;color:#fff;border-color:#047857}
 .tplbadge:hover{filter:brightness(1.08)}
 #ctxmenu > div.cur{background:#e8f0fe;font-weight:600}
@@ -277,12 +284,11 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
         <button class="btn mini" onclick="fontImport()">导入字库</button>
         <input type="file" id="fontFile" accept=".gfont,.ttf,.otf" hidden onchange="fontPicked(event)">
       </div>
-      <table class="slots" id="mixTable">
-        <tr><th>字库</th><th>权重</th><th></th></tr>
-      </table>
+      <div class="mixbar" id="mixBar"></div>
       <div class="row" style="margin:5px 0 2px">
         <button class="btn mini" onclick="mixAdd()">加字库</button>
-        <span class="hint">按权重混排各字库字形（同字同库，观感更自然）</span>
+        <button class="btn mini danger" onclick="mixDelSel()">删除选中</button>
+        <span class="hint">整条=100%，拖动分界线调各库权重（精度 1%）；点色段选中</span>
       </div>
       <div class="divider"></div>
       <div class="row">
@@ -772,10 +778,17 @@ document.addEventListener('keydown', e => {
 function fillForm(d){
   if($('bpt')) $('bpt').value = d.body_pt != null ? d.body_pt : 11;
   loadFonts(d.font || '');
-  if($('mixTable')){
-    [...$('mixTable').querySelectorAll('tr')].slice(1).forEach(tr => tr.remove());
-    (d.font_mix || []).forEach(m => mixAdd(m.name, m.w));
-    if((d.font_mix || []).length){ $('fontMix').hidden = false; }
+  if($('mixBar')){
+    $('mixBar').innerHTML = '';
+    (d.font_mix || []).forEach(m => {
+      const seg = document.createElement('div');
+      seg.className = 'mixseg';
+      seg.dataset.name = m.name || '';
+      seg.dataset.w = m.w != null ? m.w : 30;
+      $('mixBar').appendChild(seg);
+    });
+    mixSel = -1;
+    renderMixBar();
   }
   $('pw').value = d.paper_w; $('ph').value = d.paper_h;
   $('tox').value = d.offset_x || 0; $('toy').value = d.offset_y || 0;
@@ -1001,35 +1014,93 @@ async function tplSet(i, name){
 function mixToggle(){
   const el = $('fontMix');
   el.hidden = !el.hidden;
-  if(!el.hidden && !$('mixTable').querySelectorAll('tr').length) mixAdd('', 50);
+  if(!el.hidden && !$('mixBar').querySelectorAll('.mixseg').length) mixAdd('', 100);
+}
+const MIX_COLORS = ['#4a7dfc', '#059669', '#d97706', '#b42318', '#7c3aed', '#0e7490', '#be185d', '#475467'];
+let mixSel = -1;
+function mixData(){
+  return [...$('mixBar').querySelectorAll('.mixseg')].map(s => ({
+    name: s.dataset.name || '', w: +s.dataset.w || 1, el: s
+  }));
+}
+function renderMixBar(){
+  const d = mixData();
+  const bar = $('mixBar');
+  bar.innerHTML = '';
+  const total = d.reduce((a, x) => a + x.w, 0) || 1;
+  d.forEach((x, i) => {
+    const seg = document.createElement('div');
+    seg.className = 'mixseg' + (i === mixSel ? ' sel' : '');
+    seg.style.width = 'calc(' + (x.w / total * 100) + '% - ' + (i < d.length - 1 ? 3 : 0) + 'px)';
+    seg.style.background = MIX_COLORS[i % MIX_COLORS.length];
+    seg.dataset.name = x.name;
+    seg.dataset.w = x.w;
+    seg.textContent = (x.name || '默认') + ' ' + Math.round(x.w / total * 100) + '%';
+    seg.title = x.name || '(默认字库)';
+    seg.addEventListener('click', () => { mixSel = i; renderMixBar(); });
+    bar.appendChild(seg);
+    if(i < d.length - 1){
+      const h = document.createElement('div');
+      h.className = 'mixhandle';
+      h.addEventListener('pointerdown', e => {
+        e.preventDefault();
+        const segs = mixData();
+        const barW = bar.getBoundingClientRect().width || 1;
+        let lastX = e.clientX;
+        const move = ev => {
+          const dpct = (ev.clientX - lastX) / barW * 100;
+          lastX = ev.clientX;
+          const a = segs[i], b = segs[i + 1];
+          let wa = Math.round(a.w + dpct);
+          wa = Math.max(1, Math.min(a.w + b.w - 1, wa));
+          a.w = wa; b.w = a.w + b.w - wa;
+          a.el.dataset.w = a.w; b.el.dataset.w = b.w;
+          const tot = segs.reduce((s, x) => s + x.w, 0);
+          segs.forEach(x => {
+            x.el.style.width = 'calc(' + (x.w / tot * 100) + '% - 3px)';
+            x.el.textContent = (x.name || '默认') + ' ' + Math.round(x.w / tot * 100) + '%';
+          });
+        };
+        const up = () => {
+          document.removeEventListener('pointermove', move);
+          document.removeEventListener('pointerup', up);
+          markPreviewDirty();
+        };
+        document.addEventListener('pointermove', move);
+        document.addEventListener('pointerup', up);
+      });
+      bar.appendChild(h);
+    }
+  });
 }
 function mixAdd(name, w){
-  const tb = $('mixTable');
-  const tr = document.createElement('tr');
-  tr.innerHTML = '<td><select class="mixn" style="width:100%"></select></td>' +
-    '<td><input class="mixw" value="' + (w != null ? w : 50) + '"></td>' +
-    '<td><button class="delx" title="删除">×</button></td>';
-  tr.querySelector('.delx').addEventListener('click', () => {
-    tr.remove();
-    if(!$('mixTable').querySelectorAll('tr').length){ mixAdd('', 50); }   // 至少一行（默认字库）
-    markPreviewDirty();
-  });
-  tb.appendChild(tr);
-  const sel = tr.querySelector('.mixn');
   api('fonts').then(j => {
-    sel.innerHTML = (j.names || []).map(n =>
-      '<option value="' + esc(n) + '"' + (n === name ? ' selected' : '') + '>' + esc(n || '(默认)') + '</option>').join('');
+    const names = (j.names || []);
+    uiPrompt('输入字库名（留空=默认）\n近期可选：' + names.slice(1, 9).join('、'), name || '').then(v => {
+      if(v == null) return;
+      const seg = document.createElement('div');
+      seg.className = 'mixseg';
+      seg.dataset.name = v.trim();
+      seg.dataset.w = w != null ? w : 30;
+      $('mixBar').appendChild(seg);
+      mixSel = $('mixBar').querySelectorAll('.mixseg').length - 1;
+      renderMixBar();
+      markPreviewDirty();
+    });
   });
-  sel.addEventListener('change', markPreviewDirty);
-  tr.querySelector('.mixw').addEventListener('input', markPreviewDirty);
+}
+function mixDelSel(){
+  const segs = $('mixBar').querySelectorAll('.mixseg');
+  if(mixSel >= 0 && segs[mixSel]) segs[mixSel].remove();
+  mixSel = -1;
+  if(!$('mixBar').querySelectorAll('.mixseg').length) mixAdd('', 100);
+  renderMixBar();
+  markPreviewDirty();
 }
 function collectMix(){
-  return [...$('mixTable').querySelectorAll('tr')].slice(1).map(tr => {
-    const sel = tr.querySelector('.mixn');
-    const w = +(tr.querySelector('.mixw').value || 1);
-    return {name: sel ? sel.value : '', w: isFinite(w) ? w : 1};
-  }).filter(x => x.name);
+  return mixData().map(x => ({name: x.name, w: Math.round(x.w)}));
 }
+
 /* 参数改动后自动刷新誊抄预览（debounce）+ 手动按钮 */
 let _prevTimer = null;
 function markPreviewDirty(){
@@ -1044,10 +1115,14 @@ document.addEventListener('input', e => {
   if(e.target.closest('#contentCard') || e.target.closest('#row-off') || e.target.closest('#row-tilt')
      || e.target.closest('#row-mach') || e.target.closest('#fontMix')) markPreviewDirty();
 });
-async function loadFonts(sel){
-  // 字体=列表（无单下拉）：空表补一行，sel 作为首行字库
-  if(!$('mixTable').querySelectorAll('tr').length || $('mixTable').querySelectorAll('tr').length === 1){
-    mixAdd(sel || '', 50);
+function loadFonts(sel){
+  if(!$('mixBar').querySelectorAll('.mixseg').length && sel){
+    const seg = document.createElement('div');
+    seg.className = 'mixseg';
+    seg.dataset.name = sel;
+    seg.dataset.w = 100;
+    $('mixBar').appendChild(seg);
+    renderMixBar();
   }
 }
 function fontImport(){ $('fontFile').click(); }
@@ -1140,8 +1215,8 @@ function collectTpl(){
     draw_charts: $('dchart').checked,
     draw_images: $('dimg').checked,
     offset_x: num($('tox').value), offset_y: num($('toy').value),
-    font: ($('mixTable') && collectMix()[0] ? collectMix()[0].name : ''),
-    font_mix: $('mixTable') ? collectMix() : [],
+    font: ($('mixBar') && collectMix()[0] ? collectMix()[0].name : ''),
+    font_mix: $('mixBar') ? collectMix() : [],
     body_pt: num($('bpt').value, 11),
     tilt_x: Math.max(-1, Math.min(1, num($('tlx').value))),
     tilt_y: Math.max(-1, Math.min(1, num($('tly').value))),
