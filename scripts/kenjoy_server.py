@@ -581,7 +581,10 @@ class Handler(BaseHTTPRequestHandler):
                 from layout import Ctx as _Cx, draw_char as _dc
                 from PIL import Image as _I3, ImageDraw as _ID3
                 name = str(body.get("name") or "")
-                fp = _kc3.find_font(name, _kc3.load_config())
+                _cfg3 = _kc3.load_config()
+                fp = _kc3.find_font(name, _cfg3)
+                if not fp and not name:
+                    fp = _kc3.find_font(str(_cfg3.get("default_font") or ""), _cfg3)   # 默认字库回落
                 if not fp:
                     raise ValueError("字库不存在")
                 f = _GF(fp)

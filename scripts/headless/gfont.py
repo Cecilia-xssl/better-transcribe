@@ -59,7 +59,8 @@ class GFont:
                     hs.append(max(ys) - min(ys))
             if hs:
                 hs.sort()
-                self._em = max(100.0, hs[len(hs) // 2] * 1.05)   # 中位字身×余量
+                # p75：中位会被稀疏小字库拉低→其余字相对爆大（自制库实证）
+                self._em = max(100.0, hs[int(len(hs) * 0.85)] * 1.05)
             else:
                 self._em = EM_UNITS
         return self._em
