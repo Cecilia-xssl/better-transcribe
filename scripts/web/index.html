@@ -123,12 +123,13 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
   color:#3538cd;font-size:17px;line-height:1;cursor:pointer;transition:all .18s}
 .mixplus:hover{background:#3538cd;color:#fff;transform:scale(1.12) rotate(90deg)}
 .mixplus:active{transform:scale(.9)}
-.mixpop{position:absolute;top:-30px;transform:translateX(-50%);background:#1d2939;color:#fff;
-  border-radius:8px;padding:3px 6px;display:flex;align-items:center;gap:4px;font-size:11px;
+.mixpop{position:absolute;top:-30px;transform:translateX(-50%);background:#fff;color:#344054;
+  border:1px solid #e4e7ec;border-radius:8px;padding:3px 6px;display:flex;align-items:center;gap:4px;
+  font-size:11px;box-shadow:0 6px 16px rgba(16,24,40,.14);
   animation:popIn .18s cubic-bezier(.2,.9,.3,1.2);transform-origin:bottom center}
 .mixpop.out{animation:popOut .14s ease forwards}
 .mixpop:after{content:'';position:absolute;left:50%;bottom:-5px;transform:translateX(-50%);
-  border:5px solid transparent;border-top-color:#1d2939;border-bottom:0}
+  border:5px solid transparent;border-top-color:#fff;border-bottom:0}
 .mixpop .delx,.mixpop .minibtn{width:22px;height:22px;flex:0 0 22px;border-radius:50%;
   border:1px solid #c7d2fe;background:#eef2ff;color:#3538cd;font-size:12px;
   line-height:1;cursor:pointer;padding:0;transition:all .18s}
@@ -136,10 +137,11 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
 .mixpop .delx:hover,.mixpop .minibtn:hover{background:#3538cd;color:#fff;border-color:#3538cd;
   transform:scale(1.12) rotate(90deg)}
 .mixpop .delx:active,.mixpop .minibtn:active{transform:scale(.9)}
-.mixtip{position:absolute;top:-64px;transform:translateX(-50%);background:#1d2939;color:#fff;
-  border-radius:8px;padding:6px 8px;font-size:11px;z-index:20;display:flex;gap:8px;align-items:center;
-  pointer-events:none;box-shadow:0 8px 20px rgba(16,24,40,.3)}
-.mixtip img{height:28px;background:#fff;border-radius:4px}
+.mixtip{position:absolute;top:-70px;transform:translateX(-50%);background:#fff;color:#344054;
+  border:1px solid #e4e7ec;border-radius:10px;padding:7px 10px;font-size:11px;z-index:20;
+  display:flex;gap:9px;align-items:center;pointer-events:none;
+  box-shadow:0 8px 20px rgba(16,24,40,.16)}
+.mixtip img{height:30px;background:#f8fafc;border:1px solid #eef2f6;border-radius:6px}
 .mixtip[hidden]{display:none}
 @keyframes popIn{from{opacity:0;transform:translateX(-50%) translateY(8px) scale(.85)}
   to{opacity:1;transform:translateX(-50%) translateY(0) scale(1)}}
@@ -325,7 +327,7 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
     </div>
 
     <div class="stack">
-    <div class="card">
+    <div class="card" id="fontCard">
       <h3>字体</h3>
       <div class="row grow" style="margin:2px 0 6px">
         <button class="btn mini" onclick="fontImport()">导入字库</button>
@@ -1093,6 +1095,15 @@ function renderMixBar(){
   $('mixTip').hidden = true;
   $('mixLabels').innerHTML = d.map((x, i) =>
     '<span style="width:' + (x.w / total * 100) + '%">' + esc(x.name || '默认') + '</span>').join('');
+  if(!d.length){
+    // 空条自动补一个默认段（不选中）
+    const seg = document.createElement('div');
+    seg.className = 'mixseg';
+    seg.dataset.name = '';
+    seg.dataset.w = 100;
+    bar.appendChild(seg);
+    $('mixLabels').innerHTML = '<span style="width:100%">默认</span>';
+  }
   d.forEach((x, i) => {
     const seg = document.createElement('div');
     seg.className = 'mixseg' + (i === mixSel ? ' sel' : '');
@@ -1210,7 +1221,7 @@ function mixAddNamed(name){
   const segs = [...bar.querySelectorAll('.mixseg')];
   const each = Math.floor(100 / segs.length);
   segs.forEach((s, i) => { s.dataset.w = (i === 0 ? 100 - each * (segs.length - 1) : each); });
-  mixSel = segs.length - 1;
+  mixSel = -1;   // 不常驻选中
   renderMixBar();
   requestAnimationFrame(() => renderMixBar());   // 二次渲染触发宽度过渡动画
   markPreviewDirty();
@@ -1310,7 +1321,17 @@ function refreshPreviewNow(){
 }
 document.addEventListener('input', e => {
   if(e.target.closest('#contentCard') || e.target.closest('#row-off') || e.target.closest('#row-tilt')
-     || e.target.closest('#row-mach') || e.target.closest('#fontMix')) markPreviewDirty();
+     || e.target.closest('#row-mach')) markPreviewDirty();
+});
+// 字体块：参数改变且焦点离开字体块（含其附属弹层/菜单）后才触发预览刷新
+document.addEventListener('focusout', e => {
+  const fc = $('fontCard');
+  if(!fc) return;
+  const related = e.relatedTarget;
+  if(related && (fc.contains(related) || related.closest('#ctxmenu') || related.closest('.mixpop'))) return;
+  if(fc.contains(e.target) || (e.target && e.target.closest && e.target.closest('#ctxmenu'))){
+    markPreviewDirty();
+  }
 });
 function loadFonts(sel){
   if(!$('mixBar').querySelectorAll('.mixseg').length && sel){
