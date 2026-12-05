@@ -576,7 +576,7 @@ async function api(op, body){
   return await r.json();
 }
 function taskBody(){
-  return {};
+  return {tpl: collectTpl()};
 }
 async function runOp(op){
   const j = await api(op, taskBody());
@@ -1002,7 +1002,7 @@ async function tplSet(i, name){
 function mixToggle(){
   const el = $('fontMix');
   el.hidden = !el.hidden;
-  if(!el.hidden && !$('mixRows').children.length) mixAdd();
+  if(!el.hidden && !$('mixTable').querySelectorAll('tr').length) mixAdd($('tfont') ? $('tfont').value : '', 50);
 }
 function mixAdd(name, w){
   const tb = $('mixTable');
@@ -1010,7 +1010,11 @@ function mixAdd(name, w){
   tr.innerHTML = '<td><select class="mixn" style="width:100%"></select></td>' +
     '<td><input class="mixw" value="' + (w != null ? w : 50) + '"></td>' +
     '<td><button class="delx" title="删除">×</button></td>';
-  tr.querySelector('.delx').addEventListener('click', () => { tr.remove(); markPreviewDirty(); });
+  tr.querySelector('.delx').addEventListener('click', () => {
+    tr.remove();
+    if(!$('mixTable').querySelectorAll('tr').length){ mixAdd('', 50); }   // 至少一行（默认字库）
+    markPreviewDirty();
+  });
   tb.appendChild(tr);
   const sel = tr.querySelector('.mixn');
   api('fonts').then(j => {
@@ -1046,6 +1050,13 @@ async function loadFonts(sel){
   const names = j.names || [];
   $('tfont').innerHTML = names.map(n =>
     '<option value="' + esc(n) + '"' + (n === (sel || '') ? ' selected' : '') + '>' + esc(n || '(默认)') + '</option>').join('');
+  $('tfont').onchange = () => {
+    // 主字体即组合表首行（表至少一行、全删自动补默认）
+    const rows = [...$('mixTable').querySelectorAll('tr')].slice(1);
+    if(!rows.length){ mixAdd($('tfont').value, 50); }
+    else { rows[0].querySelector('.mixn').value = $('tfont').value; }
+    markPreviewDirty();
+  };
 }
 function fontImport(){ $('fontFile').click(); }
 async function fontPicked(ev){

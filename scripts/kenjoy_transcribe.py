@@ -150,20 +150,25 @@ def main() -> int:
                     help="开始前画定位点并暂停校验（默认取模板 verify_dot）")
     ap.add_argument("--tpl-list", default="",
                     help="每份文件的模板名（逗号分隔，与 --file 顺序对齐；空项=照抄）")
+    ap.add_argument("--live-template", default="",
+                    help="实时模板 JSON（覆盖「默认」模板——预览所见即所得）")
     ap.add_argument("--out")
     args = ap.parse_args()
 
     # 模板与字库（默认模板=机器参数/纸张基准；逐文件可换模板库里的其他模板）
     TPL_LIB = Path.home() / ".KenjoyDraw" / "mimo-outbox" / "templates"
 
+    _live = Path(args.live_template) if args.live_template else None
+
     def load_tpl_named(name: str) -> dict:
         if name in ("", "默认", "default"):
-            p = TEMPLATES / "scau-report-16k.json"
+            p = _live if (_live and _live.exists()) else (TEMPLATES / "scau-report-16k.json")
         else:
             p = TPL_LIB / (name + ".json")
         return json.loads(p.read_text(encoding="utf-8"))
 
-    tpath = TEMPLATES / "scau-report-16k.json"
+    tpath = (Path(args.live_template) if (args.live_template and Path(args.live_template).exists())
+             else (TEMPLATES / "scau-report-16k.json"))
     td = json.loads(tpath.read_text(encoding="utf-8"))
     err = fx.validate_slots(td)  # 公式先校验（防写到纸上才发现语法错）
     if err:

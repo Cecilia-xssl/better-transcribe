@@ -444,6 +444,15 @@ class Handler(BaseHTTPRequestHandler):
 
         if op in ("start", "resume", "preview"):
             args = _task_args(body)
+            # 实时模板：表单当前值写 template-live，预览/运行所见即所得
+            if isinstance(body.get("tpl"), dict):
+                try:
+                    tmp = OUTBOX / "template-live.json"
+                    tmp.parent.mkdir(parents=True, exist_ok=True)
+                    tmp.write_text(json.dumps(body["tpl"], ensure_ascii=False), encoding="utf-8")
+                    args += ["--live-template", str(tmp)]
+                except Exception:
+                    pass
             if op == "resume":
                 args.append("--resume")
             if body.get("from_report"):

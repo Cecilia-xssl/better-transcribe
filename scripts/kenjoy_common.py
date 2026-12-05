@@ -129,9 +129,10 @@ def find_font(name: str, cfg: dict | None = None) -> Path | None:
     if not name:
         return None
     for d in font_search_dirs(cfg):
-        p = d / name
-        if p.is_file():
-            return p
+        for cand in (name, name + ".gfont", name + ".ttf", name + ".otf"):
+            p = d / cand
+            if p.is_file():
+                return p
     return None
 
 
