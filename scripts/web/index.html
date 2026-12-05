@@ -284,10 +284,12 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
         <button class="btn mini" onclick="mixToggle()">组合…</button>
         <input type="file" id="fontFile" accept=".gfont,.ttf,.otf" hidden onchange="fontPicked(event)">
       </div>
-      <div id="fontMix" hidden style="margin:0 0 8px 42px;padding:6px 8px;background:#f8fafc;border:1px solid #e4e7ec;border-radius:6px">
-        <div id="mixRows"></div>
+      <div id="fontMix" hidden style="margin:0 0 8px 0">
+        <table class="slots" id="mixTable">
+          <tr><th>字库</th><th>权重</th><th></th></tr>
+        </table>
         <div class="row" style="margin-top:5px">
-          <button class="btn mini" onclick="mixAdd()">＋ 加字库</button>
+          <button class="btn mini" onclick="mixAdd()">加字库</button>
           <span class="hint">按权重混排各字库字形（同字同库，观感更自然）</span>
         </div>
       </div>
@@ -691,6 +693,8 @@ function renderStacks(){
         ${tag}
         ${cards}
         <div class="wm">#${i + 1}</div>
+        <div class="tplbadge ${q.tpl ? 'on' : ''}" onclick="tplPick(${i}, event)"
+             title="点击切换该文件的誊抄模板">${q.tpl ? esc(q.tpl) : '照抄'}</div>
       </div>
       <div class="pile-name">${esc(q.name)}</div>
       <div class="pile-pages">${m ? m.page_count + ' 页' : '未预览'}</div>
@@ -769,8 +773,8 @@ document.addEventListener('keydown', e => {
 /* ---------- 模板表单 ---------- */
 function fillForm(d){
   if($('tfont')) loadFonts(d.font || '');
-  if($('mixRows')){
-    $('mixRows').innerHTML = '';
+  if($('mixTable')){
+    [...$('mixTable').querySelectorAll('tr')].slice(1).forEach(tr => tr.remove());
     (d.font_mix || []).forEach(m => mixAdd(m.name, m.w));
     if((d.font_mix || []).length){ $('fontMix').hidden = false; }
   }
@@ -1001,25 +1005,26 @@ function mixToggle(){
   if(!el.hidden && !$('mixRows').children.length) mixAdd();
 }
 function mixAdd(name, w){
-  const row = document.createElement('div');
-  row.className = 'row';
-  row.style.cssText = 'gap:6px;margin:3px 0';
-  row.innerHTML = '<select class="sval mixn" style="flex:1"></select>' +
-    '<input class="sval mixw" style="width:64px" placeholder="权重" value="' + (w != null ? w : 50) + '">' +
-    '<button class="delx" onclick="this.parentNode.remove();markPreviewDirty()">×</button>';
-  $('mixRows').appendChild(row);
-  const sel = row.querySelector('.mixn');
+  const tb = $('mixTable');
+  const tr = document.createElement('tr');
+  tr.innerHTML = '<td><select class="mixn" style="width:100%"></select></td>' +
+    '<td><input class="mixw" value="' + (w != null ? w : 50) + '"></td>' +
+    '<td><button class="delx" title="删除">×</button></td>';
+  tr.querySelector('.delx').addEventListener('click', () => { tr.remove(); markPreviewDirty(); });
+  tb.appendChild(tr);
+  const sel = tr.querySelector('.mixn');
   api('fonts').then(j => {
     sel.innerHTML = (j.names || []).map(n =>
       '<option value="' + esc(n) + '"' + (n === name ? ' selected' : '') + '>' + esc(n || '(默认)') + '</option>').join('');
   });
   sel.addEventListener('change', markPreviewDirty);
-  row.querySelector('.mixw').addEventListener('input', markPreviewDirty);
+  tr.querySelector('.mixw').addEventListener('input', markPreviewDirty);
 }
 function collectMix(){
-  return [...$('mixRows').querySelectorAll('.mixn')].map((sel, i) => {
-    const w = +($('mixRows').querySelectorAll('.mixw')[i].value || 1);
-    return {name: sel.value, w: isFinite(w) ? w : 1};
+  return [...$('mixTable').querySelectorAll('tr')].slice(1).map(tr => {
+    const sel = tr.querySelector('.mixn');
+    const w = +(tr.querySelector('.mixw').value || 1);
+    return {name: sel ? sel.value : '', w: isFinite(w) ? w : 1};
   }).filter(x => x.name);
 }
 /* 参数改动后自动刷新誊抄预览（debounce）+ 手动按钮 */
@@ -1133,7 +1138,7 @@ function collectTpl(){
     draw_images: $('dimg').checked,
     offset_x: num($('tox').value), offset_y: num($('toy').value),
     font: $('tfont') ? $('tfont').value : '',
-    font_mix: $('mixRows') ? collectMix() : [],
+    font_mix: $('mixTable') ? collectMix() : [],
     tilt_x: Math.max(-1, Math.min(1, num($('tlx').value))),
     tilt_y: Math.max(-1, Math.min(1, num($('tly').value))),
     park_x: num($('pkx').value), park_y: num($('pky').value),
