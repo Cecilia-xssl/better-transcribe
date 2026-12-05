@@ -274,9 +274,8 @@ def main() -> int:
         # 多字库组合（模板 font_mix=[{name,w}…]，按权重混排）
         _mix_i = []
         for _mi in (td_i.get("font_mix") or []):
-            _mn = str(_mi.get("name") or "").strip()
-            if not _mn:
-                continue
+            # 空名=默认字库（参与混排——曾被跳过致「默认+其他」不生效）
+            _mn = str(_mi.get("name") or "").strip() or _fname_i
             _mp = kc.find_font(_mn, cfg)
             if _mp:
                 _mix_i.append((GFont(_mp), float(_mi.get("w") or 1)))
