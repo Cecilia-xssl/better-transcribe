@@ -104,6 +104,7 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
 .mixseg{display:flex;align-items:center;justify-content:center;font-size:9px;color:#fff;
   overflow:hidden;white-space:nowrap;cursor:pointer;min-width:2px;text-shadow:0 1px 2px rgba(0,0,0,.35);
   transition:width .22s ease;position:relative}
+.mixbar.dragging .mixseg{transition:none}
 .mixseg:first-child{border-radius:4px 0 0 4px}
 .mixseg:last-child{border-radius:0 4px 4px 0}
 .mixseg.sel{outline:2px solid #1d4ed8;outline-offset:-1px;z-index:3}
@@ -1129,7 +1130,7 @@ function renderMixBar(){
     seg.style.background = MIX_COLORS[i % MIX_COLORS.length];
     seg.dataset.name = x.name;
     seg.dataset.w = x.w;
-    seg.textContent = '';
+    seg.textContent = Math.round(x.w / total * 100) + '%';
     seg.title = x.name || '(默认字库)';
     seg.addEventListener('click', () => {
       if(window._mixDragging){ return; }   // 拖节点不算选中
@@ -1154,6 +1155,7 @@ function renderMixBar(){
         e.preventDefault();
         e.stopPropagation();
         h.classList.add('drag');
+        $('mixBar').classList.add('dragging');   // 拖动禁过渡，跟手
         window._mixDragging = true;
         const segs = mixData();
         const barW = bar.getBoundingClientRect().width || 1;
@@ -1162,20 +1164,22 @@ function renderMixBar(){
           const dpct = (ev.clientX - lastX) / barW * 100;
           lastX = ev.clientX;
           const a = segs[i], b = segs[i + 1];
+          const sum = a.w + b.w;   // 先存总和：a.w 赋值后再算 b 会漂移（其他段被均等压缩）
           let wa = Math.round(a.w + dpct);
-          wa = Math.max(1, Math.min(a.w + b.w - 1, wa));
-          a.w = wa; b.w = a.w + b.w - wa;
+          wa = Math.max(1, Math.min(sum - 1, wa));
+          a.w = wa; b.w = sum - wa;
           a.el.dataset.w = a.w; b.el.dataset.w = b.w;
           const tot = segs.reduce((s, x) => s + x.w, 0);
           const labs = $('mixLabels').children;
           segs.forEach((x, k) => {
             x.el.style.width = (x.w / tot * 100) + '%';
-            x.el.textContent = (x.name || '默认') + ' ' + Math.round(x.w / tot * 100) + '%';
+            x.el.textContent = Math.round(x.w / tot * 100) + '%';
             if(labs[k]){ labs[k].style.width = (x.w / tot * 100) + '%'; }
           });
         };
         const up = () => {
           h.classList.remove('drag');
+          $('mixBar').classList.remove('dragging');
           setTimeout(() => { window._mixDragging = false; }, 200);   // 覆盖后续 click，防误选中重排
           document.removeEventListener('pointermove', move);
           document.removeEventListener('pointerup', up);
