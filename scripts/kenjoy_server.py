@@ -571,6 +571,36 @@ class Handler(BaseHTTPRequestHandler):
             lib = OUTBOX / "templates"
             names = [p.stem for p in sorted(lib.glob("*.json"))] if lib.exists() else []
             self._json({"ok": True, "names": ["", "默认"] + names})
+        elif op == "font-preview":
+            try:
+                import io as _io3
+                import sys as _sys3
+                _sys3.insert(0, str(HEADLESS))
+                import kenjoy_common as _kc3
+                from gfont import GFont as _GF
+                from layout import Ctx as _Cx, draw_char as _dc
+                from PIL import Image as _I3, ImageDraw as _ID3
+                name = str(body.get("name") or "")
+                fp = _kc3.find_font(name, _kc3.load_config())
+                if not fp:
+                    raise ValueError("字库不存在")
+                f = _GF(fp)
+                c = _Cx(f, page_w=90, page_h=24, margin_l=0, margin_r=0, margin_t=0, margin_b=0)
+                x = 3.0
+                for ch in "永和九年岁在":
+                    x += _dc(c, ch, x, 16.0, 9.0)
+                im = _I3.new("L", (360, 96), 255)
+                dr = _ID3.Draw(im)
+                for st in c.strokes:
+                    pts = [(px * 4, py * 4) for px, py in st.points]
+                    if len(pts) >= 2:
+                        dr.line(pts, fill=0, width=2)
+                bb = _io3.BytesIO()
+                im.save(bb, format="PNG")
+                self._json({"ok": True, "image": "data:image/png;base64," + base64.b64encode(bb.getvalue()).decode(),
+                            "em": float(getattr(f, "em", 470))})
+            except Exception as e:
+                self._json({"ok": False, "err": str(e)[:160]})
         elif op == "fonts":
             import kenjoy_common as _kc2
             names = [""]

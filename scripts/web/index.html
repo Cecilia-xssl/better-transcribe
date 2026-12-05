@@ -47,7 +47,7 @@ body.ctrlsel #slotrows button{pointer-events:none;opacity:.55}
 .ctxmenu{position:fixed;z-index:300;min-width:150px;background:#fff;border:1px solid #d0d5dd;
   border-radius:8px;box-shadow:0 8px 24px rgba(16,24,40,.16);padding:5px;font-size:13px}
 .ctxmenu > div{padding:7px 12px;border-radius:6px;cursor:pointer}
-.ctxmenu > div:hover{background:#f2f4f7}
+.ctxmenu > div:not(.fontopts):hover{background:#f2f4f7}
 .ctxmenu > div.danger{color:#b42318}
 .ctxmenu > div.danger:hover{background:#fef3f2}
 .ctxmenu .sep{height:1px;background:#e4e7ec;margin:4px 6px;padding:0}
@@ -59,7 +59,8 @@ body.ctrlsel #slotrows button{pointer-events:none;opacity:.55}
 .hint-doc{margin-top:8px}
 .hint-doc div{margin:3px 0;line-height:1.6}
 .hint-doc code{background:#f2f4f7;border:1px solid #e4e7ec;border-radius:4px;padding:0 4px;font-size:11.5px;color:#344054}
-.grid3{display:grid;grid-template-columns:0.92fr 1.5fr 1.22fr;gap:14px}
+.grid3{display:grid;grid-template-columns:0.92fr 1.5fr 1.22fr;gap:14px;align-items:start}
+.grid3 > .stack{display:flex;flex-direction:column;gap:14px;min-width:0}
 @media (max-width:1120px){.grid3{grid-template-columns:1fr}}
 table.slots{width:100%;border-collapse:collapse;font-size:12.5px}
 table.slots th{text-align:left;font-weight:600;color:#667085;padding:5px 6px;border-bottom:1px solid #e4e7ec}
@@ -89,8 +90,11 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
   background:#eef2ff;color:#3538cd;border:1px solid #c7d2fe;cursor:pointer;max-width:76px;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mixwrap{position:relative;flex:1}
-.mixbar{display:flex;height:18px;border:1px solid #d0d5dd;border-radius:5px;overflow:visible;
+.mixbar{display:flex;height:12px;border:1px solid #d0d5dd;border-radius:4px;overflow:visible;
   user-select:none;background:#f2f4f7}
+.mixlabels{display:flex;margin-top:3px;font-size:10px;color:#667085;line-height:1.3}
+.mixlabels > span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:center;
+  padding:0 2px;cursor:default}
 .mixseg{display:flex;align-items:center;justify-content:center;font-size:9px;color:#fff;
   overflow:hidden;white-space:nowrap;cursor:pointer;min-width:2px;text-shadow:0 1px 2px rgba(0,0,0,.35);
   transition:width .22s ease;position:relative}
@@ -119,8 +123,18 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
   animation:popIn .16s ease}
 .mixpop:after{content:'';position:absolute;left:50%;bottom:-5px;transform:translateX(-50%);
   border:5px solid transparent;border-top-color:#1d2939;border-bottom:0}
-.mixpop .delx{width:18px;height:18px;font-size:12px;background:rgba(255,255,255,.15);color:#fff;border-color:transparent}
-.mixpop .delx:hover{background:#b42318}
+.mixpop .delx,.mixpop .minibtn{width:20px;height:20px;flex:0 0 20px;border-radius:50%;
+  border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.12);color:#fff;font-size:12px;
+  line-height:1;cursor:pointer;padding:0;transition:all .16s}
+.mixpop .minibtn{font-size:10px}
+.mixpop .delx:hover{background:#b42318;border-color:#b42318;transform:scale(1.12)}
+.mixpop .minibtn:hover{background:#4a7dfc;border-color:#4a7dfc;transform:scale(1.12)}
+.mixpop .delx:active,.mixpop .minibtn:active{transform:scale(.9)}
+.mixtip{position:absolute;top:-64px;transform:translateX(-50%);background:#1d2939;color:#fff;
+  border-radius:8px;padding:6px 8px;font-size:11px;z-index:20;display:flex;gap:8px;align-items:center;
+  pointer-events:none;box-shadow:0 8px 20px rgba(16,24,40,.3)}
+.mixtip img{height:28px;background:#fff;border-radius:4px}
+.mixtip[hidden]{display:none}
 @keyframes popIn{from{opacity:0;transform:translateX(-50%) translateY(6px)}to{opacity:1;transform:translateX(-50%) translateY(0)}}
 .tplbadge.on{background:#059669;color:#fff;border-color:#047857}
 .tplbadge:hover{filter:brightness(1.08)}
@@ -301,19 +315,19 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
       <div class="divider"></div>
     </div>
 
-    <div class="card" id="contentCard">
-      <h3>内容</h3>
-      <div class="row">
-        <label class="f">纸张 <input autocomplete="off" type="text" id="pw" class="xs"> × <input autocomplete="off" type="text" id="ph" class="xs"> mm</label>
-      </div>
+    <div class="stack">
+    <div class="card">
+      <h3>字体</h3>
       <div class="row grow" style="margin:2px 0 6px">
-        <span class="gl">字体</span>
         <button class="btn mini" onclick="fontImport()">导入字库</button>
         <input type="file" id="fontFile" accept=".gfont,.ttf,.otf" hidden onchange="fontPicked(event)">
+        <span class="hint">多库混排更自然</span>
       </div>
       <div class="row" style="margin:4px 0 2px;align-items:center;gap:8px">
         <div class="mixwrap">
           <div class="mixbar" id="mixBar"></div>
+          <div class="mixlabels" id="mixLabels"></div>
+          <div class="mixtip" id="mixTip" hidden><img alt=""><span></span></div>
           <div class="mixpop" id="mixPop" hidden>
             <button class="delx" title="删除该字库">×</button>
             <button class="minibtn" title="更换字库">换</button>
@@ -321,8 +335,13 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
         </div>
         <button class="mixplus" onclick="mixAdd(event)" title="添加字库">＋</button>
       </div>
-      <div class="hint" style="margin:2px 0 8px">整条=100%，拖分界线调权重（精度 1%）；点色段选中，气泡内 × 删除</div>
-      <div class="divider"></div>
+      <div class="hint" style="margin:2px 0 2px">整条=100%，拖分界线调权重（精度 1%）；点色段选中，气泡内 × 删除</div>
+    </div>
+    <div class="card" id="contentCard">
+      <h3>内容</h3>
+      <div class="row">
+        <label class="f">纸张 <input autocomplete="off" type="text" id="pw" class="xs"> × <input autocomplete="off" type="text" id="ph" class="xs"> mm</label>
+      </div>
       <div class="row">
         <label class="f">正文区 x <input autocomplete="off" type="text" id="bx" class="xs"> y <input autocomplete="off" type="text" id="by" class="xs">
           宽 <input autocomplete="off" type="text" id="bw" class="xs"> 高 <input autocomplete="off" type="text" id="bh" class="xs"></label>
@@ -350,6 +369,7 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
         <div>　　　　　　例：<code>stem</code>　<code>stem + " " + str(idx)</code>　<code>if(page == 1, stem, "续")</code></div>
         <div><b>写入页</b>　在第几页写：<code>1</code>　<code>1,3</code>　<code>2-4</code>　<code>all</code>（留空 = 仅第 1 页）</div>
       </div>
+    </div>
     </div>
 
     <div class="card">
@@ -1061,6 +1081,9 @@ function renderMixBar(){
   bar.innerHTML = '';
   const total = d.reduce((a, x) => a + x.w, 0) || 1;
   if(mixSel < 0 || mixSel >= d.length) $('mixPop').hidden = true;
+  $('mixTip').hidden = true;
+  $('mixLabels').innerHTML = d.map((x, i) =>
+    '<span style="width:' + (x.w / total * 100) + '%">' + esc(x.name || '默认') + '</span>').join('');
   d.forEach((x, i) => {
     const seg = document.createElement('div');
     seg.className = 'mixseg' + (i === mixSel ? ' sel' : '');
@@ -1068,9 +1091,11 @@ function renderMixBar(){
     seg.style.background = MIX_COLORS[i % MIX_COLORS.length];
     seg.dataset.name = x.name;
     seg.dataset.w = x.w;
-    seg.textContent = (x.name || '默认') + ' ' + Math.round(x.w / total * 100) + '%';
+    seg.textContent = '';
     seg.title = x.name || '(默认字库)';
     seg.addEventListener('click', () => { mixSel = i; renderMixBar(); });
+    seg.addEventListener('mouseenter', () => mixTipShow(seg, x.name, Math.round(x.w / total * 100)));
+    seg.addEventListener('mouseleave', () => { $('mixTip').hidden = true; });
     bar.appendChild(seg);
     if(i === mixSel){
       const pop = $('mixPop');
@@ -1127,6 +1152,20 @@ function mixAdd(e){
     const r = e ? {clientX: e.clientX, clientY: e.clientY} : {clientX: innerWidth / 2, clientY: innerHeight / 2};
     menu.style.left = Math.min(r.clientX, innerWidth - mw) + 'px';
     menu.style.top = Math.min(r.clientY, innerHeight - mh) + 'px';
+  });
+}
+const _fpCache = {};
+function mixTipShow(seg, name, pct){
+  const tip = $('mixTip');
+  tip.hidden = false;
+  tip.style.left = seg.offsetLeft + seg.offsetWidth / 2 + 'px';
+  tip.querySelector('span').textContent = (name || '(默认字库)') + ' · 权重 ' + pct + '%';
+  const img = tip.querySelector('img');
+  const key = name || '';
+  if(_fpCache[key]){ img.src = _fpCache[key]; return; }
+  img.removeAttribute('src');
+  api('font-preview', {name: key}).then(j => {
+    if(j.ok && j.image){ _fpCache[key] = j.image; img.src = j.image; }
   });
 }
 function mixMergeSame(){
