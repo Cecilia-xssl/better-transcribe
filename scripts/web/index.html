@@ -95,7 +95,8 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
   background:#eef2ff;color:#3538cd;border:1px solid #c7d2fe;cursor:pointer;max-width:76px;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mixwrap{position:relative;flex:1}
-.mixtoprow{display:flex;align-items:center;gap:8px}
+.mixtoprow{display:flex;align-items:flex-start;gap:8px}
+.mixplus{margin-top:-7px}   /* 中心对齐条（12px）而非整列 
 .mixcol{flex:1;min-width:0}
 .mixbar{display:flex;flex:1;min-width:0;height:12px;border:1px solid #d0d5dd;border-radius:4px;
   overflow:visible;user-select:none;background:#f2f4f7}
@@ -144,11 +145,11 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
 .mixpop .delx:hover,.mixpop .minibtn:hover{background:#3538cd;color:#fff;border-color:#3538cd;
   transform:scale(1.12) rotate(90deg)}
 .mixpop .delx:active,.mixpop .minibtn:active{transform:scale(.9)}
-.mixtip{position:absolute;top:-70px;transform:translateX(-50%);background:#fff;color:#344054;
-  border:1px solid #e4e7ec;border-radius:10px;padding:7px 10px;font-size:11px;z-index:20;
-  display:flex;gap:9px;align-items:center;pointer-events:none;
-  box-shadow:0 8px 20px rgba(16,24,40,.16)}
-.mixtip img{height:30px;background:#f8fafc;border:1px solid #eef2f6;border-radius:6px}
+.mixtip{position:absolute;top:-92px;transform:translateX(-50%);background:#fff;color:#344054;
+  border:1px solid #d0d5dd;border-radius:10px;padding:8px 12px;font-size:12px;z-index:60;
+  display:flex;gap:10px;align-items:center;pointer-events:none;
+  box-shadow:0 10px 28px rgba(16,24,40,.22)}
+.mixtip img{height:48px;background:#fff;border:1px solid #e4e7ec;border-radius:6px}
 .mixtip[hidden]{display:none}
 @keyframes popIn{from{opacity:0;transform:translateX(-50%) translateY(8px) scale(.85)}
   to{opacity:1;transform:translateX(-50%) translateY(0) scale(1)}}
