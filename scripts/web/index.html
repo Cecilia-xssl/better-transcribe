@@ -59,10 +59,15 @@ body.ctrlsel #slotrows button{pointer-events:none;opacity:.55}
 .hint-doc{margin-top:8px}
 .hint-doc div{margin:3px 0;line-height:1.6}
 .hint-doc code{background:#f2f4f7;border:1px solid #e4e7ec;border-radius:4px;padding:0 4px;font-size:11.5px;color:#344054}
-.grid3{display:grid;grid-template-columns:0.92fr 1.5fr 1.22fr;gap:14px;align-items:start}
+.grid3{display:grid;grid-template-columns:0.92fr 1.5fr 1.22fr;gap:14px;align-items:stretch}
 .grid3 > .stack{display:flex;flex-direction:column;gap:14px;min-width:0}
+.grid3 > .stack > .card:last-child{flex:1}
+.grid3 > .card{height:100%}
 @media (max-width:1120px){.grid3{grid-template-columns:1fr}}
 table.slots{width:100%;border-collapse:collapse;font-size:12.5px}
+#contentCard table.slots{width:100%;table-layout:fixed}
+#contentCard table.slots td,#contentCard table.slots th{padding:2px 3px;font-size:12px}
+#contentCard table.slots input,#contentCard table.slots select{width:100%;min-width:0;box-sizing:border-box}
 table.slots th{text-align:left;font-weight:600;color:#667085;padding:5px 6px;border-bottom:1px solid #e4e7ec}
 table.slots td{padding:4px 5px;border-bottom:1px solid #f2f4f7;vertical-align:middle}
 table.slots input{width:100%;min-width:40px;padding:4px 5px;font-size:12.5px;border:1px solid #d0d5dd;border-radius:6px}
@@ -120,22 +125,26 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
 .mixplus:active{transform:scale(.9)}
 .mixpop{position:absolute;top:-30px;transform:translateX(-50%);background:#1d2939;color:#fff;
   border-radius:8px;padding:3px 6px;display:flex;align-items:center;gap:4px;font-size:11px;
-  animation:popIn .16s ease}
+  animation:popIn .18s cubic-bezier(.2,.9,.3,1.2);transform-origin:bottom center}
+.mixpop.out{animation:popOut .14s ease forwards}
 .mixpop:after{content:'';position:absolute;left:50%;bottom:-5px;transform:translateX(-50%);
   border:5px solid transparent;border-top-color:#1d2939;border-bottom:0}
-.mixpop .delx,.mixpop .minibtn{width:20px;height:20px;flex:0 0 20px;border-radius:50%;
-  border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.12);color:#fff;font-size:12px;
-  line-height:1;cursor:pointer;padding:0;transition:all .16s}
+.mixpop .delx,.mixpop .minibtn{width:22px;height:22px;flex:0 0 22px;border-radius:50%;
+  border:1px solid #c7d2fe;background:#eef2ff;color:#3538cd;font-size:12px;
+  line-height:1;cursor:pointer;padding:0;transition:all .18s}
 .mixpop .minibtn{font-size:10px}
-.mixpop .delx:hover{background:#b42318;border-color:#b42318;transform:scale(1.12)}
-.mixpop .minibtn:hover{background:#4a7dfc;border-color:#4a7dfc;transform:scale(1.12)}
+.mixpop .delx:hover,.mixpop .minibtn:hover{background:#3538cd;color:#fff;border-color:#3538cd;
+  transform:scale(1.12) rotate(90deg)}
 .mixpop .delx:active,.mixpop .minibtn:active{transform:scale(.9)}
 .mixtip{position:absolute;top:-64px;transform:translateX(-50%);background:#1d2939;color:#fff;
   border-radius:8px;padding:6px 8px;font-size:11px;z-index:20;display:flex;gap:8px;align-items:center;
   pointer-events:none;box-shadow:0 8px 20px rgba(16,24,40,.3)}
 .mixtip img{height:28px;background:#fff;border-radius:4px}
 .mixtip[hidden]{display:none}
-@keyframes popIn{from{opacity:0;transform:translateX(-50%) translateY(6px)}to{opacity:1;transform:translateX(-50%) translateY(0)}}
+@keyframes popIn{from{opacity:0;transform:translateX(-50%) translateY(8px) scale(.85)}
+  to{opacity:1;transform:translateX(-50%) translateY(0) scale(1)}}
+@keyframes popOut{from{opacity:1;transform:translateX(-50%) translateY(0) scale(1)}
+  to{opacity:0;transform:translateX(-50%) translateY(6px) scale(.85)}}
 .tplbadge.on{background:#059669;color:#fff;border-color:#047857}
 .tplbadge:hover{filter:brightness(1.08)}
 #ctxmenu > div.cur{background:#e8f0fe;font-weight:600}
@@ -1080,7 +1089,7 @@ function renderMixBar(){
   const bar = $('mixBar');
   bar.innerHTML = '';
   const total = d.reduce((a, x) => a + x.w, 0) || 1;
-  if(mixSel < 0 || mixSel >= d.length) $('mixPop').hidden = true;
+  if(mixSel < 0 || mixSel >= d.length) mixPopHide();
   $('mixTip').hidden = true;
   $('mixLabels').innerHTML = d.map((x, i) =>
     '<span style="width:' + (x.w / total * 100) + '%">' + esc(x.name || '默认') + '</span>').join('');
@@ -1093,13 +1102,18 @@ function renderMixBar(){
     seg.dataset.w = x.w;
     seg.textContent = '';
     seg.title = x.name || '(默认字库)';
-    seg.addEventListener('click', () => { mixSel = i; renderMixBar(); });
+    seg.addEventListener('click', () => {
+      if(window._mixDragging){ return; }   // 拖节点不算选中
+      mixSel = i;
+      renderMixBar();
+    });
     seg.addEventListener('mouseenter', () => mixTipShow(seg, x.name, Math.round(x.w / total * 100)));
     seg.addEventListener('mouseleave', () => { $('mixTip').hidden = true; });
     bar.appendChild(seg);
     if(i === mixSel){
       const pop = $('mixPop');
       pop.hidden = false;
+      pop.classList.remove('out');
       pop.style.left = (d.slice(0, i).reduce((a, x) => a + x.w, 0) + x.w / 2) / total * 100 + '%';
       pop.querySelector('.delx').onclick = () => { mixSel = i; mixDelSel(); };
       pop.querySelector('.minibtn').onclick = ev => { ev.stopPropagation(); mixChangeSel(ev); };
@@ -1109,7 +1123,9 @@ function renderMixBar(){
       h.className = 'mixhandle';
       h.addEventListener('pointerdown', e => {
         e.preventDefault();
+        e.stopPropagation();
         h.classList.add('drag');
+        window._mixDragging = true;
         const segs = mixData();
         const barW = bar.getBoundingClientRect().width || 1;
         let lastX = e.clientX;
@@ -1129,6 +1145,7 @@ function renderMixBar(){
         };
         const up = () => {
           h.classList.remove('drag');
+          window._mixDragging = false;
           document.removeEventListener('pointermove', move);
           document.removeEventListener('pointerup', up);
           markPreviewDirty();
@@ -1262,6 +1279,12 @@ function showFontMenu(ev, onPick){
 function mixAdd(e){
   if(e){ e.stopPropagation(); }
   showFontMenu(e || {clientX: innerWidth / 2, clientY: innerHeight / 2}, mixAddNamed);
+}
+function mixPopHide(){
+  const pop = $('mixPop');
+  if(pop.hidden) return;
+  pop.classList.add('out');
+  setTimeout(() => { pop.hidden = true; pop.classList.remove('out'); }, 140);
 }
 function mixDelSel(){
   const segs = $('mixBar').querySelectorAll('.mixseg');
