@@ -100,7 +100,8 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
   overflow:visible;user-select:none;background:#f2f4f7}
 .mixlabels{position:relative;height:15px;margin-top:3px;font-size:10px;color:#667085;line-height:15px}
 .mixlabels > span{position:absolute;top:0;overflow:hidden;white-space:nowrap;text-align:center;
-  cursor:default;box-sizing:border-box;padding:0 2px}
+  cursor:default;box-sizing:border-box;padding:0 2px;
+  transition:left .22s ease, width .22s ease}
 .mixseg{display:flex;align-items:center;justify-content:center;font-size:9px;color:#fff;
   overflow:hidden;white-space:nowrap;cursor:pointer;min-width:2px;text-shadow:0 1px 2px rgba(0,0,0,.35);
   transition:width .22s ease;position:relative}
@@ -1102,13 +1103,16 @@ function renderMixBar(){
   const total = d.reduce((a, x) => a + x.w, 0) || 1;
   if(mixSel < 0 || mixSel >= d.length) mixPopHide();
   $('mixTip').hidden = true;
-  let _acc = 0;
-  $('mixLabels').innerHTML = d.map((x, i) => {
-    const wpct = x.w / total * 100;
-    const html = '<span style="left:' + _acc + '%;width:' + wpct + '%">' + esc(x.name || '默认') + '</span>';
-    _acc += wpct;
-    return html;
-  }).join('');
+  {
+    const labsBox = $('mixLabels');
+    while(labsBox.children.length > d.length) labsBox.lastChild.remove();
+    while(labsBox.children.length < d.length){
+      const sp = document.createElement('span');
+      labsBox.appendChild(sp);
+    }
+    [...labsBox.children].forEach((sp, k) => { sp.textContent = esc(d[k] ? (d[k].name || '默认') : ''); });
+    mixLabelsPlace();
+  }
   // 过渡到目标宽（旧段左移压缩、新段从右长出）
   _mixPrevW = d.map(x => x.w / total * 100);
   requestAnimationFrame(() => {
@@ -1330,13 +1334,16 @@ function updateSegs(){
       requestAnimationFrame(() => mixLabelsPlace());
     });
   });
-  let acc = 0;
-  $('mixLabels').innerHTML = d.map(x => {
-    const wp = x.w / total * 100;
-    const html = '<span style="left:' + acc + '%;width:' + wp + '%">' + esc(x.name || '默认') + '</span>';
-    acc += wp;
-    return html;
-  }).join('');
+  // labels 数量对齐（left/width 由几何定位，不用 %粗位）
+  const labsBox = $('mixLabels');
+  while(labsBox.children.length > d.length) labsBox.lastChild.remove();
+  while(labsBox.children.length < d.length){
+    const sp = document.createElement('span');
+    labsBox.appendChild(sp);
+  }
+  [...labsBox.children].forEach((sp, k) => { sp.textContent = esc(d[k] ? (d[k].name || '默认') : ''); });
+  mixLabelsPlace();   // 立即贴当前几何
+  requestAnimationFrame(() => mixLabelsPlace());   // 动画起动后再跟一帧
 }
 function mixAddNamed(name){
   $('ctxmenu').hidden = true;
