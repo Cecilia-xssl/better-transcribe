@@ -1260,6 +1260,89 @@ function mixMergeSame(){
   });
   [...$('mixBar').querySelectorAll('.mixseg')].forEach(s => { s.dataset.w = by[s.dataset.name || '']; });
 }
+function syncHandles(){
+  // 段间手柄数量=段数-1（增量补齐/回收）
+  const bar = $('mixBar');
+  const segs = [...bar.querySelectorAll('.mixseg')];
+  const hs = [...bar.querySelectorAll('.mixhandle')];
+  while(hs.length > segs.length - 1){ hs.pop().remove(); }
+  while(hs.length < segs.length - 1){
+    const h = document.createElement('div');
+    h.className = 'mixhandle';
+    bindHandle(h, hs.length);
+    hs.push(h);
+    // 插到对应段后
+    const after = segs[hs.length - 1];
+    if(after && after.nextSibling) bar.insertBefore(h, after.nextSibling);
+    else bar.appendChild(h);
+  }
+  // 重绑索引
+  [...bar.querySelectorAll('.mixhandle')].forEach((h, k) => bindHandle(h, k));
+}
+function bindHandle(h, i){
+  h.onpointerdown = e => {
+    e.preventDefault();
+    e.stopPropagation();
+    h.classList.add('drag');
+    $('mixBar').classList.add('dragging');
+    window._mixDragging = true;
+    const bar = $('mixBar');
+    const segs = mixData();
+    const barW = bar.getBoundingClientRect().width || 1;
+    let lastX = e.clientX;
+    const move = ev => {
+      const dpct = (ev.clientX - lastX) / barW * 100;
+      lastX = ev.clientX;
+      const a = segs[i], b = segs[i + 1];
+      if(!a || !b) return;
+      const sum = a.w + b.w;
+      let wa = Math.round(a.w + dpct);
+      wa = Math.max(1, Math.min(sum - 1, wa));
+      a.w = wa; b.w = sum - wa;
+      a.el.dataset.w = a.w; b.el.dataset.w = b.w;
+      const tot = segs.reduce((s, x) => s + x.w, 0);
+      segs.forEach(x => {
+        x.el.style.width = (x.w / tot * 100) + '%';
+        x.el.textContent = Math.round(x.w / tot * 100) + '%';
+      });
+      mixLabelsPlace();
+    };
+    const up = () => {
+      h.classList.remove('drag');
+      $('mixBar').classList.remove('dragging');
+      setTimeout(() => { window._mixDragging = false; }, 200);
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      markPreviewDirty();
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+  };
+}
+function updateSegs(){
+  // 增量更新（不重建）：旧段宽度变化→过渡；新段 0→目标
+  const bar = $('mixBar');
+  syncHandles();
+  const d = mixData();
+  const total = d.reduce((a, x) => a + x.w, 0) || 1;
+  requestAnimationFrame(() => {
+    void bar.offsetWidth;
+    requestAnimationFrame(() => {
+      d.forEach(x => {
+        x.el.style.width = (x.w / total * 100) + '%';
+        x.el.textContent = Math.round(x.w / total * 100) + '%';
+      });
+      requestAnimationFrame(() => mixLabelsPlace());
+    });
+  });
+  let acc = 0;
+  $('mixLabels').innerHTML = d.map(x => {
+    const wp = x.w / total * 100;
+    const html = '<span style="left:' + acc + '%;width:' + wp + '%">' + esc(x.name || '默认') + '</span>';
+    acc += wp;
+    return html;
+  }).join('');
+}
 function mixAddNamed(name){
   $('ctxmenu').hidden = true;
   const bar = $('mixBar');
@@ -1267,16 +1350,16 @@ function mixAddNamed(name){
   seg.className = 'mixseg';
   seg.dataset.name = name;
   seg.dataset.w = 1;
-  seg.style.width = '0%';
+  seg.style.width = '0%';   // 新段从右长出
+  seg.textContent = '0%';
   bar.appendChild(seg);
   mixMergeSame();
-  // 权重自动均分（总和 100），段宽 0→目标（transition 动画）
+  // 权重自动均分（总和 100）
   const segs = [...bar.querySelectorAll('.mixseg')];
   const each = Math.floor(100 / segs.length);
   segs.forEach((s, i) => { s.dataset.w = (i === 0 ? 100 - each * (segs.length - 1) : each); });
-  mixSel = -1;   // 不常驻选中
-  renderMixBar();
-  requestAnimationFrame(() => renderMixBar());   // 二次渲染触发宽度过渡动画
+  mixSel = -1;
+  updateSegs();   // 增量更新：旧段平滑压缩、新段长出
   markPreviewDirty();
 }
 function mixChangeSel(ev){
@@ -1287,7 +1370,7 @@ function mixChangeSel(ev){
     if(mixSel >= 0 && segs[mixSel]){
       segs[mixSel].dataset.name = name;
       mixMergeSame();
-      renderMixBar();
+      updateSegs();
       markPreviewDirty();
     }
   });
@@ -1361,12 +1444,12 @@ function mixDelSel(){
     setTimeout(() => {
       seg.remove();
       if(!$('mixBar').querySelectorAll('.mixseg').length) mixAdd('', 100);
-      renderMixBar();
+      updateSegs();
       markPreviewDirty();
     }, 180);
   }else{
     if(!$('mixBar').querySelectorAll('.mixseg').length) mixAdd('', 100);
-    renderMixBar();
+    updateSegs();
     markPreviewDirty();
   }
 }
