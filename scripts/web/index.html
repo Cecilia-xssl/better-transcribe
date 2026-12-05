@@ -88,13 +88,30 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
 .tplbadge{position:absolute;right:2px;bottom:2px;z-index:3;padding:1px 6px;border-radius:8px;font-size:10px;
   background:#eef2ff;color:#3538cd;border:1px solid #c7d2fe;cursor:pointer;max-width:76px;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mixbar{display:flex;height:36px;border:1px solid #d0d5dd;border-radius:6px;overflow:hidden;
-  user-select:none;margin-top:4px}
-.mixseg{display:flex;align-items:center;justify-content:center;font-size:11px;color:#fff;
-  overflow:hidden;white-space:nowrap;cursor:pointer;min-width:2px;text-shadow:0 1px 2px rgba(0,0,0,.35)}
-.mixseg.sel{outline:2px solid #1d4ed8;outline-offset:-2px}
-.mixhandle{width:5px;flex:0 0 5px;cursor:ew-resize;background:rgba(255,255,255,.55);z-index:2}
-.mixhandle:hover{background:#fff}
+.mixwrap{position:relative;flex:1}
+.mixbar{display:flex;height:18px;border:1px solid #d0d5dd;border-radius:5px;overflow:visible;
+  user-select:none;background:#f2f4f7}
+.mixseg{display:flex;align-items:center;justify-content:center;font-size:9px;color:#fff;
+  overflow:hidden;white-space:nowrap;cursor:pointer;min-width:2px;text-shadow:0 1px 2px rgba(0,0,0,.35);
+  transition:width .22s ease;position:relative}
+.mixseg:first-child{border-radius:4px 0 0 4px}
+.mixseg:last-child{border-radius:0 4px 4px 0}
+.mixseg.sel{outline:2px solid #1d4ed8;outline-offset:-1px;z-index:3}
+.mixhandle{width:5px;flex:0 0 5px;cursor:ew-resize;background:rgba(255,255,255,.6);z-index:2;
+  border-radius:2px;transition:background .15s}
+.mixhandle:hover{background:#fff;transform:scaleY(1.5)}
+.mixplus{width:28px;height:28px;flex:0 0 28px;border-radius:50%;border:1px solid #c7d2fe;background:#eef2ff;
+  color:#3538cd;font-size:17px;line-height:1;cursor:pointer;transition:all .18s}
+.mixplus:hover{background:#3538cd;color:#fff;transform:scale(1.12) rotate(90deg)}
+.mixplus:active{transform:scale(.9)}
+.mixpop{position:absolute;top:-30px;transform:translateX(-50%);background:#1d2939;color:#fff;
+  border-radius:8px;padding:3px 6px;display:flex;align-items:center;gap:4px;font-size:11px;
+  animation:popIn .16s ease}
+.mixpop:after{content:'';position:absolute;left:50%;bottom:-5px;transform:translateX(-50%);
+  border:5px solid transparent;border-top-color:#1d2939;border-bottom:0}
+.mixpop .delx{width:18px;height:18px;font-size:12px;background:rgba(255,255,255,.15);color:#fff;border-color:transparent}
+.mixpop .delx:hover{background:#b42318}
+@keyframes popIn{from{opacity:0;transform:translateX(-50%) translateY(6px)}to{opacity:1;transform:translateX(-50%) translateY(0)}}
 .tplbadge.on{background:#059669;color:#fff;border-color:#047857}
 .tplbadge:hover{filter:brightness(1.08)}
 #ctxmenu > div.cur{background:#e8f0fe;font-weight:600}
@@ -284,12 +301,14 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
         <button class="btn mini" onclick="fontImport()">导入字库</button>
         <input type="file" id="fontFile" accept=".gfont,.ttf,.otf" hidden onchange="fontPicked(event)">
       </div>
-      <div class="mixbar" id="mixBar"></div>
-      <div class="row" style="margin:5px 0 2px">
-        <button class="btn mini" onclick="mixAdd()">加字库</button>
-        <button class="btn mini danger" onclick="mixDelSel()">删除选中</button>
-        <span class="hint">整条=100%，拖动分界线调各库权重（精度 1%）；点色段选中</span>
+      <div class="row" style="margin:4px 0 2px;align-items:center;gap:8px">
+        <div class="mixwrap">
+          <div class="mixbar" id="mixBar"></div>
+          <div class="mixpop" id="mixPop" hidden><button class="delx" title="删除该字库">×</button></div>
+        </div>
+        <button class="mixplus" onclick="mixAdd(event)" title="添加字库">＋</button>
       </div>
+      <div class="hint" style="margin:2px 0 8px">整条=100%，拖分界线调权重（精度 1%）；点色段选中，气泡内 × 删除</div>
       <div class="divider"></div>
       <div class="row">
         <label class="f">正文区 x <input autocomplete="off" type="text" id="bx" class="xs"> y <input autocomplete="off" type="text" id="by" class="xs">
@@ -1028,6 +1047,7 @@ function renderMixBar(){
   const bar = $('mixBar');
   bar.innerHTML = '';
   const total = d.reduce((a, x) => a + x.w, 0) || 1;
+  if(mixSel < 0 || mixSel >= d.length) $('mixPop').hidden = true;
   d.forEach((x, i) => {
     const seg = document.createElement('div');
     seg.className = 'mixseg' + (i === mixSel ? ' sel' : '');
@@ -1039,6 +1059,12 @@ function renderMixBar(){
     seg.title = x.name || '(默认字库)';
     seg.addEventListener('click', () => { mixSel = i; renderMixBar(); });
     bar.appendChild(seg);
+    if(i === mixSel){
+      const pop = $('mixPop');
+      pop.hidden = false;
+      pop.style.left = (d.slice(0, i).reduce((a, x) => a + x.w, 0) + x.w / 2) / total * 100 + '%';
+      pop.querySelector('.delx').onclick = () => { mixSel = i; mixDelSel(); };
+    }
     if(i < d.length - 1){
       const h = document.createElement('div');
       h.className = 'mixhandle';
@@ -1073,21 +1099,35 @@ function renderMixBar(){
     }
   });
 }
-function mixAdd(name, w){
+function mixAdd(e){
+  if(e){ e.stopPropagation(); }
   api('fonts').then(j => {
     const names = (j.names || []);
-    uiPrompt('输入字库名（留空=默认）\n近期可选：' + names.slice(1, 9).join('、'), name || '').then(v => {
-      if(v == null) return;
-      const seg = document.createElement('div');
-      seg.className = 'mixseg';
-      seg.dataset.name = v.trim();
-      seg.dataset.w = w != null ? w : 30;
-      $('mixBar').appendChild(seg);
-      mixSel = $('mixBar').querySelectorAll('.mixseg').length - 1;
-      renderMixBar();
-      markPreviewDirty();
-    });
+    const menu = $('ctxmenu');
+    menu.innerHTML = names.map(n =>
+      '<div onclick="mixAddNamed(\'' + String(n).replace(/'/g, "\\'") + '\')">' + (n ? esc(n) : '(默认字库)') + '</div>').join('');
+    menu.hidden = false;
+    const mw = 220, mh = 300;
+    const r = e ? {clientX: e.clientX, clientY: e.clientY} : {clientX: innerWidth / 2, clientY: innerHeight / 2};
+    menu.style.left = Math.min(r.clientX, innerWidth - mw) + 'px';
+    menu.style.top = Math.min(r.clientY, innerHeight - mh) + 'px';
   });
+}
+function mixAddNamed(name){
+  $('ctxmenu').hidden = true;
+  const bar = $('mixBar');
+  const seg = document.createElement('div');
+  seg.className = 'mixseg';
+  seg.dataset.name = name;
+  seg.dataset.w = 1;
+  bar.appendChild(seg);
+  // 权重自动均分（总和 100）
+  const segs = [...bar.querySelectorAll('.mixseg')];
+  const each = Math.floor(100 / segs.length);
+  segs.forEach((s, i) => { s.dataset.w = (i === 0 ? 100 - each * (segs.length - 1) : each); });
+  mixSel = segs.length - 1;
+  renderMixBar();
+  markPreviewDirty();
 }
 function mixDelSel(){
   const segs = $('mixBar').querySelectorAll('.mixseg');
