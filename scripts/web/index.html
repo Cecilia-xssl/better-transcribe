@@ -1170,6 +1170,7 @@ function renderMixBar(){
         h.classList.add('drag');
         $('mixBar').classList.add('dragging');   // 拖动禁过渡，跟手
         window._mixDragging = true;
+        try{ h.setPointerCapture(e.pointerId); }catch(err){}   // 指针捕获：拖出窗口跟手
         const segs = mixData();
         const barW = bar.getBoundingClientRect().width || 1;
         let lastX = e.clientX;
@@ -1313,6 +1314,7 @@ function bindHandle(h, i){
     h.classList.add('drag');
     $('mixBar').classList.add('dragging');
     window._mixDragging = true;
+    try{ h.setPointerCapture(e.pointerId); }catch(err){}   // 指针捕获：拖出窗口跟手
     const bar = $('mixBar');
     const segs = mixData();
     const barW = bar.getBoundingClientRect().width || 1;
