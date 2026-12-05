@@ -276,6 +276,12 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
           宽 <input autocomplete="off" type="text" id="bw" class="xs"> 高 <input autocomplete="off" type="text" id="bh" class="xs"></label>
         <button class="btn mini" onclick="testBody()">测</button>
       </div>
+      <div class="row grow" style="margin:2px 0 6px">
+        <span class="gl">字体</span>
+        <select id="tfont" class="sval" style="flex:1"></select>
+        <button class="btn mini" onclick="fontImport()">导入字库</button>
+        <input type="file" id="fontFile" accept=".gfont,.ttf,.otf" hidden onchange="fontPicked(event)">
+      </div>
       <div class="hint" style="margin:2px 0 8px">正文区为默认编辑对象（不可删除），续写页已并入正文区</div>
       <table class="slots" id="slotrows">
         <tr><th>栏位</th><th>值</th><th>x</th><th>y</th><th>字高</th><th>最宽</th><th>写入页</th><th>写</th><th></th></tr>
@@ -312,7 +318,6 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
       <div class="hint" style="margin-top:4px">拖动标记/边框调整元件（自动吸附 0.5mm 网格）；拖方块手柄改宽度；空白处或框内拖动 = 平移视图；改动自动同步左侧数值</div>
       <div class="row">
         <button class="btn primary" onclick="saveDesign(false)">保存设计</button>
-        <button class="btn" onclick="tplSaveAs()">另存为模板</button>
         <button class="btn" onclick="exportDesign()">导出设计</button>
         <label class="btn" style="margin:0">导入设计 <input autocomplete="off" type="file" id="importFile" accept=".json,application/json" hidden onchange="importDesign()"></label>
       </div>
@@ -754,6 +759,7 @@ document.addEventListener('keydown', e => {
 
 /* ---------- 模板表单 ---------- */
 function fillForm(d){
+  if($('tfont')) loadFonts(d.font || '');
   $('pw').value = d.paper_w; $('ph').value = d.paper_h;
   $('tox').value = d.offset_x || 0; $('toy').value = d.offset_y || 0;
   $('tlx').value = d.tilt_x != null ? d.tilt_x : 0;
@@ -954,7 +960,8 @@ function tplPick(i, e){
   const q = queueData[i];
   if(!q) return;
   api('tpl-list').then(j => {
-    const names = (j.names || []).map(n => {
+    const names = '<div onclick="tplSaveAs()">＋ 另存当前设计为新模板…</div><div class="sep"></div>' +
+      (j.names || []).map(n => {
       const label = n === '' ? '照抄（无模板）' : (n === '默认' ? '默认模板' : n);
       const sel = (q.tpl || '') === n ? ' class="cur"' : '';
       return `<div${sel} onclick="tplSet(${i},'${n.replace(/'/g, "\'")}')">${label}</div>`;
@@ -973,6 +980,26 @@ async function tplSet(i, name){
   if(!j.ok){ uiAlert('设置失败: ' + (j.err || '')); return; }
   if(queueData[i]) queueData[i].tpl = name;
   renderStacks();
+}
+async function loadFonts(sel){
+  const j = await api('fonts');
+  const names = j.names || [];
+  $('tfont').innerHTML = names.map(n =>
+    '<option value="' + esc(n) + '"' + (n === (sel || '') ? ' selected' : '') + '>' + esc(n || '(默认)') + '</option>').join('');
+}
+function fontImport(){ $('fontFile').click(); }
+async function fontPicked(ev){
+  const f = $('fontFile').files[0];
+  $('fontFile').value = '';
+  if(!f) return;
+  const rd = new FileReader();
+  rd.onload = async () => {
+    const j = await api('font-import', {name: f.name, data: rd.result});
+    if(!j.ok){ uiAlert('导入失败: ' + (j.err || '')); return; }
+    await loadFonts(j.name);
+    dirty = true;
+  };
+  rd.readAsDataURL(f);
 }
 async function tplSaveAs(){
   const nm = await uiPrompt('另存当前模板为（存入模板库，供各文件绑定）', '');
@@ -1050,6 +1077,7 @@ function collectTpl(){
     draw_charts: $('dchart').checked,
     draw_images: $('dimg').checked,
     offset_x: num($('tox').value), offset_y: num($('toy').value),
+    font: $('tfont') ? $('tfont').value : '',
     tilt_x: Math.max(-1, Math.min(1, num($('tlx').value))),
     tilt_y: Math.max(-1, Math.min(1, num($('tly').value))),
     park_x: num($('pkx').value), park_y: num($('pky').value),

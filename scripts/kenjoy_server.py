@@ -562,6 +562,38 @@ class Handler(BaseHTTPRequestHandler):
             lib = OUTBOX / "templates"
             names = [p.stem for p in sorted(lib.glob("*.json"))] if lib.exists() else []
             self._json({"ok": True, "names": ["", "默认"] + names})
+        elif op == "fonts":
+            import kenjoy_common as _kc2
+            names = [""]
+            for d in _kc2.font_search_dirs():
+                try:
+                    if d.is_dir():
+                        names += [p.stem for p in sorted(d.glob("*.gfont"))]
+                except Exception:
+                    pass
+            seen, uniq = set(), []
+            for n in names:
+                if n not in seen:
+                    seen.add(n)
+                    uniq.append(n)
+            self._json({"ok": True, "names": uniq})
+        elif op == "font-import":
+            try:
+                name = Path(str(body.get("name") or "")).name
+                if not name.lower().endswith((".gfont", ".ttf", ".otf")):
+                    raise ValueError("仅支持 .gfont/.ttf/.otf")
+                data = str(body.get("data") or "")
+                if "," in data:
+                    data = data.split(",", 1)[1]
+                raw = base64.b64decode(data)
+                if len(raw) > 80 * 1024 * 1024:
+                    raise ValueError("文件过大")
+                dest = SKILL / "gcodeFonts" / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(raw)
+                self._json({"ok": True, "name": Path(name).stem})
+            except Exception as e:
+                self._json({"ok": False, "err": str(e)[:160]})
         elif op == "tpl-save-as":
             name = re.sub(r"[^\w\u4e00-\u9fff.-]", "_", str(body.get("name") or ""))[:60].strip(". ")
             if not name:

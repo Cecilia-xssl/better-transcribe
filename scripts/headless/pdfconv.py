@@ -274,6 +274,14 @@ def pdf_to_docx(pdf_path, out_path=None, keep_drawings: bool = True) -> Path:
                     _add_svg_picture(document, merged.encode("utf-8"), (bx0, by0, bx1, by1))
             else:
                 pix = page.get_pixmap(dpi=150)
+                # 空白页过滤（双面扫描/导出插入的空页——誊抄页间多空白页实证）
+                import numpy as _np2
+                _arr = _np2.frombuffer(pix.samples, dtype=_np2.uint8)
+                if pix.n > 1:
+                    _arr = _arr.reshape(-1, pix.n)[:, :3].mean(axis=1)
+                if float((_arr > 240).mean()) > 0.995:
+                    print(f"  [pdfconv] 跳过空白页：{src.name} p{page.number + 1}")
+                    continue
                 png_bytes = pix.tobytes("png")
                 import io as _io2
                 from docx.shared import Mm as _Mm

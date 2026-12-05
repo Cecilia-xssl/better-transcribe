@@ -185,6 +185,7 @@ def main() -> int:
         print(f"字体不可用：{font_name}（已查：{tried}）", file=sys.stderr)
         return 1
     font = GFont(font_path)
+    font._kenjoy_name = font_name
     ctx = Ctx(font, page_w=tpl.paper_w, page_h=tpl.paper_h,
               margin_l=0, margin_r=0, margin_t=0, margin_b=0)
     ctx.jitter_pct = args.jitter
@@ -254,6 +255,16 @@ def main() -> int:
             boxes = [(float(_bb["x"]), float(_bb["y"]), float(_bb["w"]), float(_bb["h"]))] * args.pages_per_report
             print(f"  模式：模板「{tname}」")
         td, tpl = td_i, tpl_i   # build_fields/fill_sheet 闭包取用
+        # 逐文件字体：模板 font 字段 > --font > 配置默认
+        _fname_i = args.font or str(td_i.get("font") or "") or (cfg.get("default_font") or "")
+        if _fname_i != getattr(font, "_kenjoy_name", None):
+            _fp_i = kc.find_font(_fname_i, cfg)
+            if not _fp_i:
+                print(f"模板字体不可用：{_fname_i}（跳过 {rp0.name}）", file=sys.stderr)
+                continue
+            font = GFont(_fp_i)
+            font._kenjoy_name = _fname_i
+            print(f"  字体：{_fname_i}")
 
         try:
             rp = kc.ensure_docx(rp0)   # .doc/.pdf 自动转 .docx
