@@ -111,9 +111,12 @@ def expand_chars(s: str) -> str:
     return "".join(_CHAR_MAP.get(c, c) for c in s)
 
 
-def _pick_font(ctx: Ctx, ch: str):
-    """多字库组合：按字符哈希确定性选库（同字同库，测量/绘制一致）。
-    font_mix = [(GFont, weight), ...]；无组合时返回主字库。"""
+def _pick_font(ctx: Ctx, ch: str, hint=None):
+    """多字库组合选库。hint=已分配字体（token 级传递，测量/绘制同源）；
+    无 hint 时按权重随机（同字可不同库——重复文字可见混排）。
+    font_mix = [(GFont, weight), ...]。"""
+    if hint is not None:
+        return hint
     mix = getattr(ctx, "font_mix", None)
     if not mix:
         return ctx.font
@@ -123,7 +126,10 @@ def _pick_font(ctx: Ctx, ch: str):
     total = sum(w for _, w in cands)
     if total <= 0:
         return cands[0][0]
-    r = (hash(ch) & 0xFFFFFFFF) / 0xFFFFFFFF * total
+    if ctx._rng is None:
+        import random
+        ctx._rng = random.Random(42)
+    r = ctx._rng.random() * total   # 逐字随机：重复文字可见不同字形
     acc = 0.0
     for f, w in cands:
         acc += w
@@ -135,9 +141,9 @@ def _pick_font(ctx: Ctx, ch: str):
     return cands[-1][0]
 
 
-def _lookup(ctx: Ctx, ch: str):
+def _lookup(ctx: Ctx, ch: str, hint=None):
     """gfont 优先，开源兜底。"""
-    f = _pick_font(ctx, ch)
+    f = _pick_font(ctx, ch, hint)
     if f is not None and ch in f:
         return f.glyph(ch)
     if ch in ctx.font:
@@ -147,30 +153,30 @@ def _lookup(ctx: Ctx, ch: str):
     return None
 
 
-def char_advance_mm(ctx: Ctx, ch: str, size_mm: float) -> float:
+def char_advance_mm(ctx: Ctx, ch: str, size_mm: float, hint=None) -> float:
     ch = normalize_char(ch)
     if ch == " ":
         return size_mm * 0.35
-    g = _lookup(ctx, ch)
+    f = _pick_font(ctx, ch, hint)
+    g = _lookup(ctx, ch, f)
     if g is None:
         ctx.missing.append(ch)
         return size_mm * 0.9
-    f = _pick_font(ctx, ch)
     return adv_units(g, ch) * (size_mm / getattr(f, "em", EM_UNITS))
 
 
-def draw_char(ctx: Ctx, ch: str, x: float, baseline_y: float, size_mm: float) -> float:
+def draw_char(ctx: Ctx, ch: str, x: float, baseline_y: float, size_mm: float, hint=None) -> float:
     """在基线位置画一个字，返回占用宽度 mm。"""
     import math
     import random
 
     ch = normalize_char(ch)
-    f = _pick_font(ctx, ch)
+    f = _pick_font(ctx, ch, hint)
     s = size_mm / getattr(f, "em", EM_UNITS)
-    adv = char_advance_mm(ctx, ch, size_mm)
+    adv = char_advance_mm(ctx, ch, size_mm, f)
     if ch == " ":
         return adv
-    g = _lookup(ctx, ch)
+    g = _lookup(ctx, ch, f)
     if g is None:
         return adv
     # 字身居中：把 [min_x, max_x] 映射到 [x, x+宽]
@@ -586,9 +592,9 @@ def _flow_lines(ctx: Ctx, tokens, width_mm: float, lf: float):
         lines.append({"items": items, "width": cur_w})
         items, cur_w = [], 0.0
 
-    def put_char(c, size, adv):
+    def put_char(c, size, adv, font=None):
         nonlocal cur_w
-        items.append(("c", c, size, cur_w))
+        items.append(("c", c, size, cur_w, font))
         cur_w += adv
 
     for tok in tokens:
@@ -609,23 +615,24 @@ def _flow_lines(ctx: Ctx, tokens, width_mm: float, lf: float):
                 is_space = t.isspace()
                 if is_space and not items:
                     continue
-                advs = [char_advance_mm(ctx, c, size) for c in t]
+                _fonts = [_pick_font(ctx, c) for c in t]
+                advs = [char_advance_mm(ctx, c, size, f) for c, f in zip(t, _fonts)]
                 tw = sum(advs)
                 if cur_w + tw > width_mm and items:
                     if tw > width_mm and not is_space:
                         for c, a in zip(t, advs):
                             if cur_w + a > width_mm and items:
                                 flush()
-                            put_char(c, size, a)
+                            put_char(c, size, a, f)
                     else:
                         flush()
                         if is_space:
                             continue
                         for c, a in zip(t, advs):
-                            put_char(c, size, a)
+                            put_char(c, size, a, f)
                 else:
                     for c, a in zip(t, advs):
-                        put_char(c, size, a)
+                        put_char(c, size, a, f)
     if items:
         flush()
 
@@ -750,7 +757,7 @@ def layout_paragraph(ctx: Ctx, para: Paragraph, y: float, box_l: float, box_w: f
         baseline = y + ln["ascent"]
         for it in ln["items"]:
             if it[0] == "c":
-                draw_char(ctx, it[1], x0 + it[3], baseline, it[2])
+                draw_char(ctx, it[1], x0 + it[3], baseline, it[2], it[4] if len(it) > 4 else None)
             else:
                 _draw_atom(ctx, it[1], x0 + it[3], baseline)
         y += ln["advance"]
