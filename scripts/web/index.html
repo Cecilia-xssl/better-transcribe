@@ -107,6 +107,8 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
   overflow:hidden;white-space:nowrap;cursor:pointer;min-width:2px;text-shadow:0 1px 2px rgba(0,0,0,.35);
   transition:width .22s ease;position:relative}
 .mixbar.dragging .mixseg{transition:none}
+.mixbar.dragging + .mixlabels > span{transition:none}
+.mixbar.dragging ~ .mixpop{transition:none}
 .mixseg:first-child{border-radius:4px 0 0 4px}
 .mixseg:last-child{border-radius:0 4px 4px 0}
 .mixseg.sel{outline:2px solid #1d4ed8;outline-offset:-1px;z-index:3}
