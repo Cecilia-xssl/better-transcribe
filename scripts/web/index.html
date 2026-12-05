@@ -1092,16 +1092,19 @@ function mixData(){
     name: s.dataset.name || '', w: +s.dataset.w || 1, el: s
   }));
 }
+let _mixPrevW = [];
 function renderMixBar(){
   const d = mixData();
   const bar = $('mixBar');
+  const prevW = _mixPrevW;   // 上一轮各段宽度（起始值，动画方向：右出左压）
   bar.innerHTML = '';
   const total = d.reduce((a, x) => a + x.w, 0) || 1;
   if(mixSel < 0 || mixSel >= d.length) mixPopHide();
   $('mixTip').hidden = true;
   $('mixLabels').innerHTML = d.map((x, i) =>
     '<span style="width:' + (x.w / total * 100) + '%">' + esc(x.name || '默认') + '</span>').join('');
-  // 宽度从 0 过渡到目标（增删/重排动画）
+  // 过渡到目标宽（旧段左移压缩、新段从右长出）
+  _mixPrevW = d.map(x => x.w / total * 100);
   requestAnimationFrame(() => {
     [...bar.querySelectorAll('.mixseg')].forEach((s, k) => {
       const x = d[k];
@@ -1121,7 +1124,8 @@ function renderMixBar(){
   d.forEach((x, i) => {
     const seg = document.createElement('div');
     seg.className = 'mixseg' + (i === mixSel ? ' sel' : '');
-    seg.style.width = '0%';   // 先 0，rAF 到目标宽（增删动画）
+    // 起始宽=该段旧宽（新段=0）：旧段向左压缩、新段从右侧长出
+    seg.style.width = (prevW[i] != null ? prevW[i] : 0) + '%';
     seg.style.background = MIX_COLORS[i % MIX_COLORS.length];
     seg.dataset.name = x.name;
     seg.dataset.w = x.w;
@@ -1315,11 +1319,23 @@ function mixPopHide(){
 }
 function mixDelSel(){
   const segs = $('mixBar').querySelectorAll('.mixseg');
-  if(mixSel >= 0 && segs[mixSel]) segs[mixSel].remove();
+  const seg = mixSel >= 0 ? segs[mixSel] : null;
   mixSel = -1;
-  if(!$('mixBar').querySelectorAll('.mixseg').length) mixAdd('', 100);
-  renderMixBar();
-  markPreviewDirty();
+  mixPopHide();
+  if(seg){
+    seg.style.width = '0%';   // 收缩动画
+    seg.style.minWidth = '0';
+    setTimeout(() => {
+      seg.remove();
+      if(!$('mixBar').querySelectorAll('.mixseg').length) mixAdd('', 100);
+      renderMixBar();
+      markPreviewDirty();
+    }, 180);
+  }else{
+    if(!$('mixBar').querySelectorAll('.mixseg').length) mixAdd('', 100);
+    renderMixBar();
+    markPreviewDirty();
+  }
 }
 function collectMix(){
   return mixData().map(x => ({name: x.name, w: Math.round(x.w)}));
