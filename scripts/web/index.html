@@ -1172,7 +1172,7 @@ function renderMixBar(){
         window._mixDragging = true;
         try{ h.setPointerCapture(e.pointerId); }catch(err){}   // 指针捕获：拖出窗口跟手
         const segs = mixData();
-        const barW = bar.getBoundingClientRect().width || 1;
+        const barW = bar.clientWidth || 1;   // content 宽：rect 含边框会让拖动累积偏小
         let lastX = e.clientX;
         const move = ev => {
           const dpct = (ev.clientX - lastX) / barW * 100;
@@ -1317,7 +1317,7 @@ function bindHandle(h, i){
     try{ h.setPointerCapture(e.pointerId); }catch(err){}   // 指针捕获：拖出窗口跟手
     const bar = $('mixBar');
     const segs = mixData();
-    const barW = bar.getBoundingClientRect().width || 1;
+    const barW = bar.clientWidth || 1;   // content 宽：rect 含边框会让拖动累积偏小
     let lastX = e.clientX;
     const move = ev => {
       const dpct = (ev.clientX - lastX) / barW * 100;
@@ -1347,6 +1347,15 @@ function bindHandle(h, i){
       setTimeout(() => { window._mixDragging = false; }, 200);
       document.removeEventListener('pointermove', move);
       document.removeEventListener('pointerup', up);
+      // 松手取整 1%（拖动中浮点跟手）
+      const dd = mixData();
+      if(dd[i] && dd[i + 1]){
+        const s = dd[i].w + dd[i + 1].w;
+        const wa = Math.max(1, Math.min(s - 1, Math.round(dd[i].w)));
+        dd[i].el.dataset.w = wa;
+        dd[i + 1].el.dataset.w = s - wa;
+        updateSegs();
+      }
       fontMark();
     };
     document.addEventListener('pointermove', move);
