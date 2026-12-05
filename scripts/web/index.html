@@ -97,9 +97,15 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
 .mixseg:first-child{border-radius:4px 0 0 4px}
 .mixseg:last-child{border-radius:0 4px 4px 0}
 .mixseg.sel{outline:2px solid #1d4ed8;outline-offset:-1px;z-index:3}
-.mixhandle{width:5px;flex:0 0 5px;cursor:ew-resize;background:rgba(255,255,255,.6);z-index:2;
-  border-radius:2px;transition:background .15s}
-.mixhandle:hover{background:#fff;transform:scaleY(1.5)}
+.mixhandle{width:10px;height:10px;flex:0 0 10px;border-radius:50%;background:#fff;
+  border:2px solid #98a2b3;cursor:ew-resize;z-index:4;margin:0 -5px;align-self:center;
+  transition:all .16s ease;box-shadow:0 1px 3px rgba(16,24,40,.25)}
+.mixhandle:hover{transform:scale(1.35);border-color:#4a7dfc;background:#eef2ff}
+.mixhandle.drag{transform:scale(1.5);border-color:#1d4ed8;box-shadow:0 2px 8px rgba(29,78,216,.4)}
+.mixpop[hidden]{display:none}
+.fontsearch{width:calc(100% - 12px);margin:6px;padding:5px 8px;border:1px solid #d0d5dd;border-radius:6px;
+  font-size:12px}
+#ctxmenu .fontopts{max-height:230px;overflow:auto}
 .mixplus{width:28px;height:28px;flex:0 0 28px;border-radius:50%;border:1px solid #c7d2fe;background:#eef2ff;
   color:#3538cd;font-size:17px;line-height:1;cursor:pointer;transition:all .18s}
 .mixplus:hover{background:#3538cd;color:#fff;transform:scale(1.12) rotate(90deg)}
@@ -304,7 +310,10 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
       <div class="row" style="margin:4px 0 2px;align-items:center;gap:8px">
         <div class="mixwrap">
           <div class="mixbar" id="mixBar"></div>
-          <div class="mixpop" id="mixPop" hidden><button class="delx" title="删除该字库">×</button></div>
+          <div class="mixpop" id="mixPop" hidden>
+            <button class="delx" title="删除该字库">×</button>
+            <button class="minibtn" title="更换字库">换</button>
+          </div>
         </div>
         <button class="mixplus" onclick="mixAdd(event)" title="添加字库">＋</button>
       </div>
@@ -1064,12 +1073,14 @@ function renderMixBar(){
       pop.hidden = false;
       pop.style.left = (d.slice(0, i).reduce((a, x) => a + x.w, 0) + x.w / 2) / total * 100 + '%';
       pop.querySelector('.delx').onclick = () => { mixSel = i; mixDelSel(); };
+      pop.querySelector('.minibtn').onclick = ev => { ev.stopPropagation(); mixChangeSel(ev); };
     }
     if(i < d.length - 1){
       const h = document.createElement('div');
       h.className = 'mixhandle';
       h.addEventListener('pointerdown', e => {
         e.preventDefault();
+        h.classList.add('drag');
         const segs = mixData();
         const barW = bar.getBoundingClientRect().width || 1;
         let lastX = e.clientX;
@@ -1088,6 +1099,7 @@ function renderMixBar(){
           });
         };
         const up = () => {
+          h.classList.remove('drag');
           document.removeEventListener('pointermove', move);
           document.removeEventListener('pointerup', up);
           markPreviewDirty();
@@ -1113,6 +1125,17 @@ function mixAdd(e){
     menu.style.top = Math.min(r.clientY, innerHeight - mh) + 'px';
   });
 }
+function mixMergeSame(){
+  // 同字库自动合并（权重相加）
+  const segs = [...$('mixBar').querySelectorAll('.mixseg')];
+  const by = {};
+  segs.forEach(s => {
+    const n = s.dataset.name || '';
+    if(n in by){ by[n] += (+s.dataset.w || 1); s.remove(); }
+    else by[n] = +s.dataset.w || 1;
+  });
+  [...$('mixBar').querySelectorAll('.mixseg')].forEach(s => { s.dataset.w = by[s.dataset.name || '']; });
+}
 function mixAddNamed(name){
   $('ctxmenu').hidden = true;
   const bar = $('mixBar');
@@ -1120,14 +1143,82 @@ function mixAddNamed(name){
   seg.className = 'mixseg';
   seg.dataset.name = name;
   seg.dataset.w = 1;
+  seg.style.width = '0%';
   bar.appendChild(seg);
-  // 权重自动均分（总和 100）
+  mixMergeSame();
+  // 权重自动均分（总和 100），段宽 0→目标（transition 动画）
   const segs = [...bar.querySelectorAll('.mixseg')];
   const each = Math.floor(100 / segs.length);
   segs.forEach((s, i) => { s.dataset.w = (i === 0 ? 100 - each * (segs.length - 1) : each); });
   mixSel = segs.length - 1;
   renderMixBar();
+  requestAnimationFrame(() => renderMixBar());   // 二次渲染触发宽度过渡动画
   markPreviewDirty();
+}
+function mixChangeSel(ev){
+  // 选中段更换字库（下拉搜索选）
+  if(ev){ ev.stopPropagation(); }
+  showFontMenu(ev || {clientX: innerWidth / 2, clientY: innerHeight / 2}, name => {
+    const segs = $('mixBar').querySelectorAll('.mixseg');
+    if(mixSel >= 0 && segs[mixSel]){
+      segs[mixSel].dataset.name = name;
+      mixMergeSame();
+      renderMixBar();
+      markPreviewDirty();
+    }
+  });
+}
+function pyInitial(ch){
+  // GB2312 区位→拼音首字母（一级汉字，无第三方依赖）
+  try{
+    const b = encodeURIComponent(ch).match(/%([0-9A-F]{2})/g);
+    if(!b || b.length < 2) return ch.toLowerCase();
+    const hi = parseInt(b[0].slice(1), 16), lo = parseInt(b[1].slice(1), 16);
+    if(hi < 0xB0 || hi > 0xF7 || lo < 0xA1) return ch.toLowerCase();
+    const code = hi * 256 + lo - 65536;
+    const t = 'ABCDEFGHJKLMNOPQRSTWXYZ'.split('');
+    const bnd = [-20319, -20317, -20304, -20295, -20292, -20283, -20265, -20257, -20242, -20230,
+      -20051, -20036, -20032, -20026, -20002, -19990, -19977, -19964, -19956, -19945,
+      -19927, -19922, -19921, -19914, -19903, -19900, -19897, -19887, -19884];
+    for(let i = bnd.length - 1; i >= 0; i--){ if(code >= bnd[i]) return t[i]; }
+    return ch.toLowerCase();
+  }catch(e){ return ch.toLowerCase(); }
+}
+function showFontMenu(ev, onPick){
+  api('fonts').then(j => {
+    const names = (j.names || []);
+    const menu = $('ctxmenu');
+    menu.innerHTML = '<input class="fontsearch" placeholder="搜索（支持拼音首字母）">' +
+      '<div class="fontopts"></div>';
+    const opts = menu.querySelector('.fontopts');
+    const inp = menu.querySelector('.fontsearch');
+    const draw = q => {
+      q = (q || '').trim().toLowerCase();
+      const list = names.filter(n => {
+        if(!q) return true;
+        const nl = n.toLowerCase();
+        if(nl.includes(q)) return true;
+        let ini = '';
+        for(const c of n) ini += pyInitial(c);
+        return ini.includes(q);
+      });
+      opts.innerHTML = list.slice(0, 40).map(n =>
+        '<div onclick="window.__fontPick(\'' + String(n).replace(/'/g, "\\'") + '\')">' + (n ? esc(n) : '(默认字库)') + '</div>').join('')
+        || '<div class="hint" style="padding:6px 12px">无匹配</div>';
+    };
+    window.__fontPick = n => { menu.hidden = true; onPick(n); };
+    draw('');
+    inp.addEventListener('input', () => draw(inp.value));
+    menu.hidden = false;
+    const mw = 240, mh = 320;
+    menu.style.left = Math.min(ev.clientX || 200, innerWidth - mw) + 'px';
+    menu.style.top = Math.min(ev.clientY || 200, innerHeight - mh) + 'px';
+    setTimeout(() => inp.focus(), 30);
+  });
+}
+function mixAdd(e){
+  if(e){ e.stopPropagation(); }
+  showFontMenu(e || {clientX: innerWidth / 2, clientY: innerHeight / 2}, mixAddNamed);
 }
 function mixDelSel(){
   const segs = $('mixBar').querySelectorAll('.mixseg');
