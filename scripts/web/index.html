@@ -1521,7 +1521,15 @@ document.addEventListener('input', e => {
 });
 // 字体块：参数改变且焦点离开字体块（含其附属弹层/菜单）后才触发预览刷新
 window._fontDirty = false;
-function fontMark(){ window._fontDirty = true; }   // 块内变更只记账，不立即刷新
+let _fontTimer = null;
+function fontMark(){
+  // 块内变更：防抖 1.5s 后刷新（拖条/点段无表单焦点，focusout 不会触发）
+  window._fontDirty = true;
+  clearTimeout(_fontTimer);
+  _fontTimer = setTimeout(() => {
+    if(window._fontDirty){ window._fontDirty = false; markPreviewDirty(); }
+  }, 1500);
+}
 document.addEventListener('focusout', e => {
   const fc = $('fontCard');
   if(!fc) return;
