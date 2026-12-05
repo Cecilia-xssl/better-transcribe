@@ -236,13 +236,14 @@ def main() -> int:
     outdir.mkdir(parents=True, exist_ok=True)
 
     # 逐份排版：表头 + 正文（每份独立 ctx，避免缺失项/笔画累积串扰）
-    def make_ctx() -> Ctx:
+    def make_ctx(fmix=None) -> Ctx:
         c = Ctx(font, page_w=tpl.paper_w, page_h=tpl.paper_h,
                 margin_l=0, margin_r=0, margin_t=0, margin_b=0)
         c.jitter_pct = args.jitter
         c.draw_charts = bool(td.get("draw_charts", True))
         c.draw_images = bool(td.get("draw_images", True))
-        c.font_mix = getattr(font, "font_mix", None)   # 多库权重混排（挂在 font 上，渲染读 ctx）
+        c.font_mix = fmix   # 显式传参（闭包读全局 font 曾致混排失效）
+        c._mix_stats = {}
         return c
 
     batch_pages = []
@@ -327,7 +328,7 @@ def main() -> int:
                 print(f"  {ri}. {rp0.stem}：XML 非乐谱格式，跳过", file=sys.stderr)
                 continue
             score = musicxml.parse_musicxml(rp0)
-            ctx_r = make_ctx()
+            ctx_r = make_ctx(getattr(font, 'font_mix', None))
             bx, by, bw, bh = boxes[0]
             musicxml.draw_score(ctx_r, score, bx, by, bw, bh * 999)  # 排全部行，下面按页切
             sc = list(ctx_r.strokes)
@@ -335,7 +336,7 @@ def main() -> int:
             n_pg = max(1, int(_math.ceil(th / max(bh, 1.0))))
             for pi in range(n_pg):
                 lo, hi = by + pi * bh, by + (pi + 1) * bh
-                hd = [] if copy_mode else fill_sheet(tpl, make_ctx(), build_fields(pi + 1), jitter=args.jitter, page_no=pi + 1)
+                hd = [] if copy_mode else fill_sheet(tpl, make_ctx(getattr(font, 'font_mix', None)), build_fields(pi + 1), jitter=args.jitter, page_no=pi + 1)
                 pg = hd + [s for s in sc if s.points and lo <= s.points[0][1] < hi]
                 report_page_lists.append([pg])
                 batch_pages.append(pg)
@@ -348,7 +349,7 @@ def main() -> int:
             # 思维导图：树结构直绘进正文区（单页）
             import mindmap
             tree = mindmap.parse_xmind(rp0)
-            ctx_r = make_ctx()
+            ctx_r = make_ctx(getattr(font, 'font_mix', None))
             bx, by, bw, bh = boxes[0]
             hd = [] if copy_mode else fill_sheet(tpl, ctx_r, build_fields(1), jitter=args.jitter, page_no=1)
             mindmap.draw_tree(ctx_r, tree, bx, by, bw, bh)
@@ -371,14 +372,19 @@ def main() -> int:
                             default_pt=float(td.get("body_pt", 11.0)))
             return heads, r
 
-        ctx_r = make_ctx()
+        ctx_r = make_ctx(getattr(font, 'font_mix', None))
         heads, res = render(ctx_r)
+        _ms = getattr(ctx_r, "_mix_stats", None)
+        if _ms:
+            _names = {id(f): getattr(f, "_kenjoy_name", "?") for f, _w in (getattr(font, "font_mix", None) or [])}
+            _parts = [f"{_names.get(k, '?')} {v} 字" for k, v in _ms.items()]
+            print(f"  混排实测：{' / '.join(_parts)}")
         singles = [m for m in sorted(set(res.missing)) if len(m) == 1]
         if singles:
             from hw_fallback import HanziFallback
             fb = HanziFallback()
             fb.ensure(singles)  # 缺字拉取（缓存后离线）
-            ctx_r = make_ctx()
+            ctx_r = make_ctx(getattr(font, 'font_mix', None))
             ctx_r.fallback = fb
             heads, res = render(ctx_r)
 

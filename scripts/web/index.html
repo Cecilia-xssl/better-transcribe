@@ -1509,7 +1509,7 @@ function collectMix(){
 let _prevTimer = null;
 function markPreviewDirty(){
   clearTimeout(_prevTimer);
-  _prevTimer = setTimeout(() => { if(!$('run') || !$('run').classList.contains('on')) autoPreview(); }, 5000);
+  _prevTimer = setTimeout(() => { if(!$('run') || !$('run').classList.contains('on')) autoPreview(); }, 2000);
 }
 function refreshPreviewNow(){
   clearTimeout(_prevTimer);
@@ -1528,7 +1528,7 @@ function fontMark(){
   clearTimeout(_fontTimer);
   _fontTimer = setTimeout(() => {
     if(window._fontDirty){ window._fontDirty = false; markPreviewDirty(); }
-  }, 1500);
+  }, 600);
 }
 document.addEventListener('focusout', e => {
   const fc = $('fontCard');

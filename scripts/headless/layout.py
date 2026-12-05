@@ -128,6 +128,9 @@ def _pick_font(ctx: Ctx, ch: str):
     for f, w in cands:
         acc += w
         if r <= acc:
+            st = getattr(ctx, "_mix_stats", None)
+            if st is not None:
+                st[id(f)] = st.get(id(f), 0) + 1
             return f
     return cands[-1][0]
 
