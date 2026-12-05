@@ -128,6 +128,7 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
 .mixplus:hover{background:#3538cd;color:#fff;transform:scale(1.12) rotate(90deg)}
 .mixplus:active{transform:scale(.9)}
 .mixpop{position:absolute;top:-30px;transform:translateX(-50%);background:#fff;color:#344054;
+  transition:left .22s ease;
   border:1px solid #e4e7ec;border-radius:8px;padding:3px 6px;display:flex;align-items:center;gap:4px;
   font-size:11px;box-shadow:0 6px 16px rgba(16,24,40,.14);
   animation:popIn .18s cubic-bezier(.2,.9,.3,1.2);transform-origin:bottom center}
@@ -344,13 +345,13 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
             <div class="mixcol">
               <div class="mixbar" id="mixBar"></div>
               <div class="mixlabels" id="mixLabels"></div>
+              <div class="mixtip" id="mixTip" hidden><img alt=""><span></span></div>
+              <div class="mixpop" id="mixPop" hidden>
+                <button class="delx" title="删除该字库">×</button>
+                <button class="minibtn" title="更换字库">换</button>
+              </div>
             </div>
             <button class="mixplus" onclick="mixAdd(event)" title="添加字库">＋</button>
-          </div>
-          <div class="mixtip" id="mixTip" hidden><img alt=""><span></span></div>
-          <div class="mixpop" id="mixPop" hidden>
-            <button class="delx" title="删除该字库">×</button>
-            <button class="minibtn" title="更换字库">换</button>
           </div>
         </div>
       </div>
@@ -1192,7 +1193,7 @@ function renderMixBar(){
           setTimeout(() => { window._mixDragging = false; }, 200);   // 覆盖后续 click，防误选中重排
           document.removeEventListener('pointermove', move);
           document.removeEventListener('pointerup', up);
-          markPreviewDirty();
+          fontMark();
         };
         document.addEventListener('pointermove', move);
         document.addEventListener('pointerup', up);
@@ -1330,6 +1331,11 @@ function bindHandle(h, i){
         x.el.textContent = Math.round(x.w / tot * 100) + '%';
       });
       mixLabelsPlace();
+      if(mixSel >= 0){
+        const dd = segs;
+        const tt = dd.reduce((s, x) => s + x.w, 0) || 1;
+        $('mixPop').style.left = (dd.slice(0, mixSel).reduce((a, x) => a + x.w, 0) + dd[mixSel].w / 2) / tt * 100 + '%';
+      }
     };
     const up = () => {
       h.classList.remove('drag');
@@ -1337,7 +1343,7 @@ function bindHandle(h, i){
       setTimeout(() => { window._mixDragging = false; }, 200);
       document.removeEventListener('pointermove', move);
       document.removeEventListener('pointerup', up);
-      markPreviewDirty();
+      fontMark();
     };
     document.addEventListener('pointermove', move);
     document.addEventListener('pointerup', up);
@@ -1388,7 +1394,7 @@ function mixAddNamed(name){
   segs.forEach((s, i) => { s.dataset.w = (i === 0 ? 100 - each * (segs.length - 1) : each); });
   mixSel = -1;
   updateSegs();   // 增量更新：旧段平滑压缩、新段长出
-  markPreviewDirty();
+  fontMark();
 }
 function mixChangeSel(ev){
   // 选中段更换字库（下拉搜索选）
@@ -1399,7 +1405,7 @@ function mixChangeSel(ev){
       segs[mixSel].dataset.name = name;
       mixMergeSame();
       updateSegs();
-      markPreviewDirty();
+      fontMark();
     }
   });
 }
@@ -1473,12 +1479,12 @@ function mixDelSel(){
       seg.remove();
       if(!$('mixBar').querySelectorAll('.mixseg').length) mixAdd('', 100);
       updateSegs();
-      markPreviewDirty();
+      fontMark();
     }, 180);
   }else{
     if(!$('mixBar').querySelectorAll('.mixseg').length) mixAdd('', 100);
     updateSegs();
-    markPreviewDirty();
+    fontMark();
   }
 }
 function collectMix(){
@@ -1500,13 +1506,15 @@ document.addEventListener('input', e => {
      || e.target.closest('#row-mach')) markPreviewDirty();
 });
 // 字体块：参数改变且焦点离开字体块（含其附属弹层/菜单）后才触发预览刷新
+window._fontDirty = false;
+function fontMark(){ window._fontDirty = true; }   // 块内变更只记账，不立即刷新
 document.addEventListener('focusout', e => {
   const fc = $('fontCard');
   if(!fc) return;
   const related = e.relatedTarget;
   if(related && (fc.contains(related) || related.closest('#ctxmenu') || related.closest('.mixpop'))) return;
   if(fc.contains(e.target) || (e.target && e.target.closest && e.target.closest('#ctxmenu'))){
-    markPreviewDirty();
+    if(window._fontDirty){ window._fontDirty = false; markPreviewDirty(); }
   }
 });
 function loadFonts(sel){
