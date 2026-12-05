@@ -146,14 +146,14 @@ def _lookup(ctx: Ctx, ch: str):
 
 def char_advance_mm(ctx: Ctx, ch: str, size_mm: float) -> float:
     ch = normalize_char(ch)
-    s = size_mm / EM_UNITS
     if ch == " ":
         return size_mm * 0.35
     g = _lookup(ctx, ch)
     if g is None:
         ctx.missing.append(ch)
         return size_mm * 0.9
-    return adv_units(g, ch) * s
+    f = _pick_font(ctx, ch)
+    return adv_units(g, ch) * (size_mm / getattr(f, "em", EM_UNITS))
 
 
 def draw_char(ctx: Ctx, ch: str, x: float, baseline_y: float, size_mm: float) -> float:
@@ -161,8 +161,9 @@ def draw_char(ctx: Ctx, ch: str, x: float, baseline_y: float, size_mm: float) ->
     import math
     import random
 
-    s = size_mm / EM_UNITS
     ch = normalize_char(ch)
+    f = _pick_font(ctx, ch)
+    s = size_mm / getattr(f, "em", EM_UNITS)
     adv = char_advance_mm(ctx, ch, size_mm)
     if ch == " ":
         return adv

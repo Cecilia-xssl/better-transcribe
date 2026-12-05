@@ -73,7 +73,7 @@ class PaperTemplate:
 
 
 def text_width(ctx, text: str, size_mm: float) -> float:
-    s = size_mm / EM_UNITS
+    s = size_mm / getattr(ctx.font, 'em', EM_UNITS)
     w = 0.0
     for ch in expand_chars(text):
         ch = normalize_char(ch)
@@ -89,7 +89,7 @@ def render_text(ctx, text: str, x: float, baseline: float,
                 size_mm: float, jitter: float = 0.0,
                 rng: random.Random | None = None) -> list[Stroke]:
     """在指定基线位置书写一行（宽度适配由调用方处理）。"""
-    s = size_mm / EM_UNITS
+    s = size_mm / getattr(ctx.font, 'em', EM_UNITS)
     strokes: list[Stroke] = []
     cx = x
     for ch in expand_chars(text):

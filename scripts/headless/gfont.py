@@ -43,6 +43,27 @@ class GFont:
         self._names = set(self._zf.namelist())
         self._cache: dict[str, Glyph] = {}
 
+    @property
+    def em(self) -> float:
+        """字身高度（单位）：抽样量测，不同字库度量不同（blood8≈470）——
+        全局硬编码 470 曾致换库后字号异常变小。"""
+        if getattr(self, "_em", None) is None:
+            hs = []
+            for ch in self.chars()[:120]:
+                try:
+                    g = self.glyph(ch)
+                except Exception:
+                    continue
+                ys = [y for st in g.strokes for _x, y in st]
+                if ys:
+                    hs.append(max(ys) - min(ys))
+            if hs:
+                hs.sort()
+                self._em = max(100.0, hs[len(hs) // 2] * 1.05)   # 中位字身×余量
+            else:
+                self._em = EM_UNITS
+        return self._em
+
     def chars(self) -> list[str]:
         out = []
         for n in self._zf.namelist():

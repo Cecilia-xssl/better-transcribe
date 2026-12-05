@@ -272,26 +272,24 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
       <div class="row">
         <label class="f">纸张 <input autocomplete="off" type="text" id="pw" class="xs"> × <input autocomplete="off" type="text" id="ph" class="xs"> mm</label>
       </div>
+      <div class="row grow" style="margin:2px 0 6px">
+        <span class="gl">字体</span>
+        <button class="btn mini" onclick="fontImport()">导入字库</button>
+        <input type="file" id="fontFile" accept=".gfont,.ttf,.otf" hidden onchange="fontPicked(event)">
+      </div>
+      <table class="slots" id="mixTable">
+        <tr><th>字库</th><th>权重</th><th></th></tr>
+      </table>
+      <div class="row" style="margin:5px 0 2px">
+        <button class="btn mini" onclick="mixAdd()">加字库</button>
+        <span class="hint">按权重混排各字库字形（同字同库，观感更自然）</span>
+      </div>
+      <div class="divider"></div>
       <div class="row">
         <label class="f">正文区 x <input autocomplete="off" type="text" id="bx" class="xs"> y <input autocomplete="off" type="text" id="by" class="xs">
           宽 <input autocomplete="off" type="text" id="bw" class="xs"> 高 <input autocomplete="off" type="text" id="bh" class="xs"></label>
+        <label class="f">字号 <input autocomplete="off" type="text" id="bpt" class="xs" style="width:50px"> pt</label>
         <button class="btn mini" onclick="testBody()">测</button>
-      </div>
-      <div class="row grow" style="margin:2px 0 6px">
-        <span class="gl">字体</span>
-        <select id="tfont" class="sval" style="flex:1"></select>
-        <button class="btn mini" onclick="fontImport()">导入字库</button>
-        <button class="btn mini" onclick="mixToggle()">组合…</button>
-        <input type="file" id="fontFile" accept=".gfont,.ttf,.otf" hidden onchange="fontPicked(event)">
-      </div>
-      <div id="fontMix" hidden style="margin:0 0 8px 0">
-        <table class="slots" id="mixTable">
-          <tr><th>字库</th><th>权重</th><th></th></tr>
-        </table>
-        <div class="row" style="margin-top:5px">
-          <button class="btn mini" onclick="mixAdd()">加字库</button>
-          <span class="hint">按权重混排各字库字形（同字同库，观感更自然）</span>
-        </div>
       </div>
       <div class="hint" style="margin:2px 0 8px">正文区为默认编辑对象（不可删除），续写页已并入正文区</div>
       <table class="slots" id="slotrows">
@@ -772,7 +770,8 @@ document.addEventListener('keydown', e => {
 
 /* ---------- 模板表单 ---------- */
 function fillForm(d){
-  if($('tfont')) loadFonts(d.font || '');
+  if($('bpt')) $('bpt').value = d.body_pt != null ? d.body_pt : 11;
+  loadFonts(d.font || '');
   if($('mixTable')){
     [...$('mixTable').querySelectorAll('tr')].slice(1).forEach(tr => tr.remove());
     (d.font_mix || []).forEach(m => mixAdd(m.name, m.w));
@@ -1002,7 +1001,7 @@ async function tplSet(i, name){
 function mixToggle(){
   const el = $('fontMix');
   el.hidden = !el.hidden;
-  if(!el.hidden && !$('mixTable').querySelectorAll('tr').length) mixAdd($('tfont') ? $('tfont').value : '', 50);
+  if(!el.hidden && !$('mixTable').querySelectorAll('tr').length) mixAdd('', 50);
 }
 function mixAdd(name, w){
   const tb = $('mixTable');
@@ -1046,17 +1045,10 @@ document.addEventListener('input', e => {
      || e.target.closest('#row-mach') || e.target.closest('#fontMix')) markPreviewDirty();
 });
 async function loadFonts(sel){
-  const j = await api('fonts');
-  const names = j.names || [];
-  $('tfont').innerHTML = names.map(n =>
-    '<option value="' + esc(n) + '"' + (n === (sel || '') ? ' selected' : '') + '>' + esc(n || '(默认)') + '</option>').join('');
-  $('tfont').onchange = () => {
-    // 主字体即组合表首行（表至少一行、全删自动补默认）
-    const rows = [...$('mixTable').querySelectorAll('tr')].slice(1);
-    if(!rows.length){ mixAdd($('tfont').value, 50); }
-    else { rows[0].querySelector('.mixn').value = $('tfont').value; }
-    markPreviewDirty();
-  };
+  // 字体=列表（无单下拉）：空表补一行，sel 作为首行字库
+  if(!$('mixTable').querySelectorAll('tr').length || $('mixTable').querySelectorAll('tr').length === 1){
+    mixAdd(sel || '', 50);
+  }
 }
 function fontImport(){ $('fontFile').click(); }
 async function fontPicked(ev){
@@ -1148,8 +1140,9 @@ function collectTpl(){
     draw_charts: $('dchart').checked,
     draw_images: $('dimg').checked,
     offset_x: num($('tox').value), offset_y: num($('toy').value),
-    font: $('tfont') ? $('tfont').value : '',
+    font: ($('mixTable') && collectMix()[0] ? collectMix()[0].name : ''),
     font_mix: $('mixTable') ? collectMix() : [],
+    body_pt: num($('bpt').value, 11),
     tilt_x: Math.max(-1, Math.min(1, num($('tlx').value))),
     tilt_y: Math.max(-1, Math.min(1, num($('tly').value))),
     park_x: num($('pkx').value), park_y: num($('pky').value),

@@ -357,7 +357,8 @@ def main() -> int:
                       for pn in range(1, args.pages_per_report + 1)})
             r = layout_docx(rp, font, ctx_r, potrace_exe=None,
                             max_pages=args.pages_per_report, boxes=boxes,
-                            skip_first_para=True)
+                            skip_first_para=True,
+                            default_pt=float(td.get("body_pt", 11.0)))
             return heads, r
 
         ctx_r = make_ctx()
