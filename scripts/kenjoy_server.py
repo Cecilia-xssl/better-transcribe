@@ -465,6 +465,7 @@ class Handler(BaseHTTPRequestHandler):
                 args += ["--skip-strokes", str(body["skip_strokes"])]
             if op == "preview":
                 args.append("--dry-run")
+                args.append("--preview-fast")   # 预览快速：限页+跳 G-code
             else:
                 args.append("--auto-confirm")
             ok = _spawn(args, allow_parallel=(op == "preview"))

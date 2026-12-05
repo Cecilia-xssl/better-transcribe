@@ -152,6 +152,8 @@ def main() -> int:
                     help="每份文件的模板名（逗号分隔，与 --file 顺序对齐；空项=照抄）")
     ap.add_argument("--live-template", default="",
                     help="实时模板 JSON（覆盖「默认」模板——预览所见即所得）")
+    ap.add_argument("--preview-fast", action="store_true",
+                    help="预览快速模式：每文件只排前 3 页、跳过 G-code 生成")
     ap.add_argument("--out")
     args = ap.parse_args()
 
@@ -189,8 +191,17 @@ def main() -> int:
         tried = "；".join(str(d) for d in kc.font_search_dirs(cfg)) or "(无字库目录)"
         print(f"字体不可用：{font_name}（已查：{tried}）", file=sys.stderr)
         return 1
-    font = GFont(font_path)
-    font._kenjoy_name = font_name
+    _gfont_cache: dict[str, GFont] = {}
+
+    def _load_gfont(path, name=""):
+        key = str(path)
+        if key not in _gfont_cache:
+            g = GFont(path)
+            g._kenjoy_name = name
+            _gfont_cache[key] = g
+        return _gfont_cache[key]
+
+    font = _load_gfont(font_path, font_name)
     ctx = Ctx(font, page_w=tpl.paper_w, page_h=tpl.paper_h,
               margin_l=0, margin_r=0, margin_t=0, margin_b=0)
     ctx.jitter_pct = args.jitter
@@ -268,8 +279,7 @@ def main() -> int:
             if not _fp_i:
                 print(f"模板字体不可用：{_fname_i}（跳过 {rp0.name}）", file=sys.stderr)
                 continue
-            font = GFont(_fp_i)
-            font._kenjoy_name = _fname_i
+            font = _load_gfont(_fp_i, _fname_i)
             print(f"  字体：{_fname_i}")
         # 多字库组合（模板 font_mix=[{name,w}…]，按权重混排）
         _mix_i = []
@@ -278,7 +288,7 @@ def main() -> int:
             _mn = str(_mi.get("name") or "").strip() or _fname_i
             _mp = kc.find_font(_mn, cfg)
             if _mp:
-                _mix_i.append((GFont(_mp), float(_mi.get("w") or 1)))
+                _mix_i.append((_load_gfont(_mp, _mn), float(_mi.get("w") or 1)))
         if len(_mix_i) > 1:
             font.font_mix = _mix_i
             print(f"  字库组合：{len(_mix_i)} 种")
@@ -356,7 +366,7 @@ def main() -> int:
                      {pn: fill_sheet(tpl, ctx_r, build_fields(pn), jitter=args.jitter, page_no=pn)
                       for pn in range(1, args.pages_per_report + 1)})
             r = layout_docx(rp, font, ctx_r, potrace_exe=None,
-                            max_pages=args.pages_per_report, boxes=boxes,
+                              max_pages=(min(args.pages_per_report, 3) if args.preview_fast else args.pages_per_report), boxes=boxes,
                             skip_first_para=True,
                             default_pt=float(td.get("body_pt", 11.0)))
             return heads, r
@@ -492,6 +502,9 @@ def main() -> int:
     print(f"抬笔行程：{z_on - z_off:.1f}mm（落笔Z {z_on} / 抬笔Z {z_off}） | 速度：画线 {feed:.0f} / 空程 {travel:.0f} mm/min")
     if tilt_x or tilt_y:
         print(f"立体补偿：右缘 {tilt_x:+.2f} / 下缘 {tilt_y:+.2f} mm（+ 加深，左上为基准）")
+    if args.preview_fast:
+        print('（预览快速模式：跳过 G-code 生成）')
+        return 0
     gcfg = GCodeConfig(feed=feed, travel=travel, z_on=z_on, z_off=z_off,
                        machine_w=tpl.paper_w, machine_h=tpl.paper_h,
                        origin=(off_x, off_y), park_x=pk_x, park_y=pk_y,
