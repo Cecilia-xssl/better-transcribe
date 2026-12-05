@@ -231,6 +231,7 @@ def main() -> int:
         c.jitter_pct = args.jitter
         c.draw_charts = bool(td.get("draw_charts", True))
         c.draw_images = bool(td.get("draw_images", True))
+        c.font_mix = getattr(font, "font_mix", None)   # 多库权重混排（挂在 font 上，渲染读 ctx）
         return c
 
     batch_pages = []
