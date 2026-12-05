@@ -58,6 +58,7 @@ class Ctx:
         self.jitter_pct: float = 0.0   # 0~10，逐字随机偏移/缩放/旋转
         self._rng = None
         self.fallback = None  # HanziFallback | None
+        self.font_mix = None  # [(GFont, weight), ...] 多字库组合（空=单库）
         self.draw_charts: bool = False  # 描摹图表类图（统计图表/CAD/SVG 线稿）
         self.draw_images: bool = False  # 描摹照片类图（素描化排线）
 
@@ -110,8 +111,32 @@ def expand_chars(s: str) -> str:
     return "".join(_CHAR_MAP.get(c, c) for c in s)
 
 
+def _pick_font(ctx: Ctx, ch: str):
+    """多字库组合：按字符哈希确定性选库（同字同库，测量/绘制一致）。
+    font_mix = [(GFont, weight), ...]；无组合时返回主字库。"""
+    mix = getattr(ctx, "font_mix", None)
+    if not mix:
+        return ctx.font
+    cands = [(f, max(0.0, float(w))) for f, w in mix if w and ch in f]
+    if not cands:
+        return ctx.font if ch in ctx.font else (cands[0][0] if cands else ctx.font)
+    total = sum(w for _, w in cands)
+    if total <= 0:
+        return cands[0][0]
+    r = (hash(ch) & 0xFFFFFFFF) / 0xFFFFFFFF * total
+    acc = 0.0
+    for f, w in cands:
+        acc += w
+        if r <= acc:
+            return f
+    return cands[-1][0]
+
+
 def _lookup(ctx: Ctx, ch: str):
     """gfont 优先，开源兜底。"""
+    f = _pick_font(ctx, ch)
+    if f is not None and ch in f:
+        return f.glyph(ch)
     if ch in ctx.font:
         return ctx.font.glyph(ch)
     if ctx.fallback is not None and ch in ctx.fallback:

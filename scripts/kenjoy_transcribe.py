@@ -265,6 +265,20 @@ def main() -> int:
             font = GFont(_fp_i)
             font._kenjoy_name = _fname_i
             print(f"  字体：{_fname_i}")
+        # 多字库组合（模板 font_mix=[{name,w}…]，按权重混排）
+        _mix_i = []
+        for _mi in (td_i.get("font_mix") or []):
+            _mn = str(_mi.get("name") or "").strip()
+            if not _mn:
+                continue
+            _mp = kc.find_font(_mn, cfg)
+            if _mp:
+                _mix_i.append((GFont(_mp), float(_mi.get("w") or 1)))
+        if _mix_i:
+            font.font_mix = _mix_i
+            print(f"  字库组合：{len(_mix_i)} 种")
+        else:
+            font.font_mix = None
 
         try:
             rp = kc.ensure_docx(rp0)   # .doc/.pdf 自动转 .docx
