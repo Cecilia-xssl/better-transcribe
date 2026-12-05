@@ -96,6 +96,7 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mixwrap{position:relative;flex:1}
 .mixtoprow{display:flex;align-items:center;gap:8px}
+.mixcol{flex:1;min-width:0}
 .mixbar{display:flex;flex:1;min-width:0;height:12px;border:1px solid #d0d5dd;border-radius:4px;
   overflow:visible;user-select:none;background:#f2f4f7}
 .mixlabels{position:relative;height:15px;margin-top:3px;font-size:10px;color:#667085;line-height:15px}
@@ -340,10 +341,12 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
       <div class="row" style="margin:4px 0 2px;align-items:center;gap:8px">
         <div class="mixwrap">
           <div class="mixtoprow">
-            <div class="mixbar" id="mixBar"></div>
+            <div class="mixcol">
+              <div class="mixbar" id="mixBar"></div>
+              <div class="mixlabels" id="mixLabels"></div>
+            </div>
             <button class="mixplus" onclick="mixAdd(event)" title="添加字库">＋</button>
           </div>
-          <div class="mixlabels" id="mixLabels"></div>
           <div class="mixtip" id="mixTip" hidden><img alt=""><span></span></div>
           <div class="mixpop" id="mixPop" hidden>
             <button class="delx" title="删除该字库">×</button>
@@ -1227,17 +1230,18 @@ function mixAdd(e){
 }
 const _fpCache = {};
 function mixLabelsPlace(){
-  // 标签中央对段中央：按段实际几何（含手柄负边距）定位
-  const bar = $('mixBar');
-  const barRect = bar.getBoundingClientRect();
-  const segs = bar.querySelectorAll('.mixseg');
+  // 标签=与段同 %时间线（transition 同步移动）——读 rect 会固化动画中间值
+  const d = mixData();
+  const total = d.reduce((a, x) => a + x.w, 0) || 1;
   const labs = $('mixLabels').querySelectorAll('span');
-  segs.forEach((s, k) => {
-    const r = s.getBoundingClientRect();
+  let acc = 0;
+  d.forEach((x, k) => {
+    const wp = x.w / total * 100;
     if(labs[k]){
-      labs[k].style.left = (r.left - barRect.left) + 'px';
-      labs[k].style.width = r.width + 'px';
+      labs[k].style.left = acc + '%';
+      labs[k].style.width = wp + '%';
     }
+    acc += wp;
   });
 }
 function mixTipShow(seg, name, pct){
