@@ -1261,23 +1261,17 @@ function mixMergeSame(){
   [...$('mixBar').querySelectorAll('.mixseg')].forEach(s => { s.dataset.w = by[s.dataset.name || '']; });
 }
 function syncHandles(){
-  // 段间手柄数量=段数-1（增量补齐/回收）
+  // 手柄=段后精确插入（重建保证顺序与索引一致——错位会让标签失准）
   const bar = $('mixBar');
+  bar.querySelectorAll('.mixhandle').forEach(h => h.remove());
   const segs = [...bar.querySelectorAll('.mixseg')];
-  const hs = [...bar.querySelectorAll('.mixhandle')];
-  while(hs.length > segs.length - 1){ hs.pop().remove(); }
-  while(hs.length < segs.length - 1){
+  segs.forEach((s, k) => {
+    if(k >= segs.length - 1) return;
     const h = document.createElement('div');
     h.className = 'mixhandle';
-    bindHandle(h, hs.length);
-    hs.push(h);
-    // 插到对应段后
-    const after = segs[hs.length - 1];
-    if(after && after.nextSibling) bar.insertBefore(h, after.nextSibling);
-    else bar.appendChild(h);
-  }
-  // 重绑索引
-  [...bar.querySelectorAll('.mixhandle')].forEach((h, k) => bindHandle(h, k));
+    bindHandle(h, k);
+    s.after(h);
+  });
 }
 function bindHandle(h, i){
   h.onpointerdown = e => {
@@ -1325,6 +1319,7 @@ function updateSegs(){
   syncHandles();
   const d = mixData();
   const total = d.reduce((a, x) => a + x.w, 0) || 1;
+  d.forEach((x, k) => { x.el.style.background = MIX_COLORS[k % MIX_COLORS.length]; });   // 新段着色
   requestAnimationFrame(() => {
     void bar.offsetWidth;
     requestAnimationFrame(() => {
