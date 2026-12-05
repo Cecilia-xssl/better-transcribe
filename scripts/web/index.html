@@ -1101,6 +1101,13 @@ function renderMixBar(){
   $('mixTip').hidden = true;
   $('mixLabels').innerHTML = d.map((x, i) =>
     '<span style="width:' + (x.w / total * 100) + '%">' + esc(x.name || '默认') + '</span>').join('');
+  // 宽度从 0 过渡到目标（增删/重排动画）
+  requestAnimationFrame(() => {
+    [...bar.querySelectorAll('.mixseg')].forEach((s, k) => {
+      const x = d[k];
+      if(x) s.style.width = 'calc(' + (x.w / total * 100) + '% - ' + (k < d.length - 1 ? 3 : 0) + 'px)';
+    });
+  });
   if(!d.length){
     // 空条自动补一个默认段（不选中、着色）
     const seg = document.createElement('div');
@@ -1114,7 +1121,7 @@ function renderMixBar(){
   d.forEach((x, i) => {
     const seg = document.createElement('div');
     seg.className = 'mixseg' + (i === mixSel ? ' sel' : '');
-    seg.style.width = 'calc(' + (x.w / total * 100) + '% - ' + (i < d.length - 1 ? 3 : 0) + 'px)';
+    seg.style.width = '0%';   // 先 0，rAF 到目标宽（增删动画）
     seg.style.background = MIX_COLORS[i % MIX_COLORS.length];
     seg.dataset.name = x.name;
     seg.dataset.w = x.w;
@@ -1156,9 +1163,11 @@ function renderMixBar(){
           a.w = wa; b.w = a.w + b.w - wa;
           a.el.dataset.w = a.w; b.el.dataset.w = b.w;
           const tot = segs.reduce((s, x) => s + x.w, 0);
-          segs.forEach(x => {
+          const labs = $('mixLabels').children;
+          segs.forEach((x, k) => {
             x.el.style.width = 'calc(' + (x.w / tot * 100) + '% - 3px)';
             x.el.textContent = (x.name || '默认') + ' ' + Math.round(x.w / tot * 100) + '%';
+            if(labs[k]){ labs[k].style.width = (x.w / tot * 100) + '%'; }
           });
         };
         const up = () => {
