@@ -1558,7 +1558,7 @@ async function fontPicked(ev){
 async function tplSaveAs(){
   const nm = await uiPrompt('另存当前模板为（存入模板库，供各文件绑定）', '');
   if(nm == null || !nm.trim()) return;
-  const j = await api('tpl-save-as', {name: nm.trim()});
+  const j = await api('tpl-save-as', {name: nm.trim(), tpl: collectTpl()});
   if(!j.ok){ uiAlert('保存失败: ' + (j.err || '')); return; }
   uiAlert('已存入模板库：' + j.name + '（纸堆徽章处可为各文件绑定）');
 }

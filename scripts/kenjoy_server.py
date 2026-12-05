@@ -643,7 +643,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             lib = OUTBOX / "templates"
             lib.mkdir(parents=True, exist_ok=True)
-            src = _load_template()
+            # 当前表单数据（临时模板）入库——与主页「保存设计」同源，不读旧盘
+            src = body.get("tpl") if isinstance(body.get("tpl"), dict) else _load_template()
             (lib / (name + ".json")).write_text(json.dumps(src, ensure_ascii=False, indent=2), encoding="utf-8")
             self._json({"ok": True, "name": name})
         elif op == "queue-reorder":
