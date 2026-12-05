@@ -620,7 +620,7 @@ def _flow_lines(ctx: Ctx, tokens, width_mm: float, lf: float):
                 tw = sum(advs)
                 if cur_w + tw > width_mm and items:
                     if tw > width_mm and not is_space:
-                        for c, a in zip(t, advs):
+                        for c, a, f in zip(t, advs, _fonts):
                             if cur_w + a > width_mm and items:
                                 flush()
                             put_char(c, size, a, f)
@@ -628,10 +628,10 @@ def _flow_lines(ctx: Ctx, tokens, width_mm: float, lf: float):
                         flush()
                         if is_space:
                             continue
-                        for c, a in zip(t, advs):
+                        for c, a, f in zip(t, advs, _fonts):
                             put_char(c, size, a, f)
                 else:
-                    for c, a in zip(t, advs):
+                    for c, a, f in zip(t, advs, _fonts):
                         put_char(c, size, a, f)
     if items:
         flush()
