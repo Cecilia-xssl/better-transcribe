@@ -65,7 +65,8 @@ body.ctrlsel #slotrows button{pointer-events:none;opacity:.55}
 .grid3 > .card{height:100%}
 @media (max-width:1120px){.grid3{grid-template-columns:1fr}}
 table.slots{width:100%;border-collapse:collapse;font-size:12.5px}
-#contentCard table.slots{width:100%;table-layout:fixed}
+.slots-scroll{overflow-x:auto}
+#contentCard table.slots{width:100%;min-width:560px;table-layout:fixed}
 #contentCard table.slots td,#contentCard table.slots th{padding:2px 3px;font-size:12px}
 #contentCard table.slots input,#contentCard table.slots select{width:100%;min-width:0;box-sizing:border-box}
 table.slots th{text-align:left;font-weight:600;color:#667085;padding:5px 6px;border-bottom:1px solid #e4e7ec}
@@ -164,7 +165,7 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
 .pile-name{margin-top:5px;font-size:12px;color:#344054;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pile-pages{font-size:11px;color:#98a2b3}
 .pile:hover .pcard.c1{border-color:#84adff}
-.ov{position:fixed;inset:0;background:rgba(16,20,26,.38);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);display:flex;align-items:center;justify-content:center;z-index:50}
+.ov{position:fixed;inset:0;background:rgba(16,20,26,.38);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);display:flex;align-items:center;justify-content:center;z-index:600}
 .ov[hidden]{display:none}
 .ov-box{background:transparent;border-radius:12px;max-width:min(94vw,860px);max-height:94vh;display:flex;flex-direction:column;overflow:visible;animation:ovpop .22s ease}
 @keyframes ovpop{from{opacity:0;transform:scale(.96) translateY(8px)}to{opacity:1;transform:none}}
@@ -375,9 +376,9 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
         <button class="btn mini" onclick="testBody()">测</button>
       </div>
       <div class="hint" style="margin:2px 0 8px">正文区为默认编辑对象（不可删除），续写页已并入正文区</div>
-      <table class="slots" id="slotrows">
-        <tr><th style="width:14%">栏位</th><th style="width:32%">值</th><th style="width:8%">x</th><th style="width:8%">y</th><th style="width:8%">字高</th><th style="width:8%">最宽</th><th style="width:10%">写入页</th><th style="width:6%">写</th><th style="width:6%"></th></tr>
-      </table>
+      <div class="slots-scroll"><table class="slots" id="slotrows">
+        <tr><th style="width:12%">栏位</th><th style="width:40%">值</th><th style="width:8%">x</th><th style="width:8%">y</th><th style="width:8%">字高</th><th style="width:8%">最宽</th><th style="width:10%">写入页</th><th style="width:6%">写</th><th style="width:6%"></th></tr>
+      </table></div>
       <div class="row" style="margin-top:9px">
         <button class="btn" onclick="addSlot()">添加栏位</button>
         <span class="hint">多选：长按拖动框选 / Ctrl+点击切换　操作：右键菜单</span>
@@ -1086,7 +1087,7 @@ function tplPick(i, e){
     }).join('');
     const menu = $('ctxmenu');
     menu.innerHTML = '<div onclick="tplSaveAs()">＋ 另存当前设计为新模板…</div><div class="sep"></div>' +
-      names + '<div class="sep"></div><div class="danger" onclick="tplDelSel(' + i + ')">删除选中模板</div>';
+      names;
     menu.hidden = false;
     menu.querySelectorAll('.tplitem').forEach(el => {
       el.addEventListener('click', ev => {
@@ -1106,11 +1107,20 @@ function tplPick(i, e){
   });
 }
 function tplDelOne(name, qi){
+  const menu = $('ctxmenu');
+  const pos = {left: menu.style.left, top: menu.style.top};
   uiConfirm('删除模板「' + (name || '默认') + '」？').then(ok => {
     if(!ok) return;
     api('tpl-del', {name: name}).then(() => {
       if(queueData[qi] && queueData[qi].tpl === name){ tplSet(qi, ''); }
-      else { tplPick(qi, {clientX: innerWidth / 2, clientY: 200, stopPropagation(){} }); }
+      else {
+        tplPick(qi, {clientX: 0, clientY: 0, stopPropagation(){}});
+        setTimeout(() => {
+          const m2 = $('ctxmenu');
+          m2.style.left = pos.left;
+          m2.style.top = pos.top;
+        }, 30);
+      }
     });
   });
 }
@@ -1623,15 +1633,7 @@ function fontMark(){
     if(window._fontDirty){ window._fontDirty = false; markPreviewDirty(); }
   }, 600);
 }
-document.addEventListener('focusout', e => {
-  const fc = $('fontCard');
-  if(!fc) return;
-  const related = e.relatedTarget;
-  if(related && (fc.contains(related) || related.closest('#ctxmenu') || related.closest('.mixpop'))) return;
-  if(fc.contains(e.target) || (e.target && e.target.closest && e.target.closest('#ctxmenu'))){
-    if(window._fontDirty){ window._fontDirty = false; markPreviewDirty(); }
-  }
-});
+// （焦点离开不自动刷新——点徽章/预览等会误触发；改由 fontMark 防抖统一）
 function loadFonts(sel){
   if(!$('mixBar').querySelectorAll('.mixseg').length && sel){
     const seg = document.createElement('div');

@@ -331,6 +331,9 @@ def clear_stop() -> None:
         STOP_FILE.unlink()
 
 
+_PORT_WARNED: set = set()
+
+
 def resolve_port(preferred: str) -> str:
     """解析串口：优先指定口；不存在则自动识别 CH340（防重插变号）；都没有则友好报错。"""
     import serial.tools.list_ports as lp
@@ -341,7 +344,9 @@ def resolve_port(preferred: str) -> str:
     for p in ports:
         blob = (p.description + " " + p.hwid).upper()
         if "CH34" in blob or "1A86" in blob or "USB-SERIAL" in blob or "USB UART" in blob:
-            print(f">> {preferred} 不存在，自动切换到检测到的写字机串口 {p.device}（{p.description}）")
+            if (preferred, p.device) not in _PORT_WARNED:
+                _PORT_WARNED.add((preferred, p.device))
+                print(f">> {preferred} 不存在，自动切换到检测到的写字机串口 {p.device}（{p.description}）")
             return p.device
     avail = ", ".join(sorted(devs)) or "无"
     raise RuntimeError(
