@@ -195,7 +195,10 @@ def _queue_load() -> list:
         return []
 
 
-def _queue_save(q: list) -> None:
+def _queue_save(q: list, force: bool = False) -> None:
+    if not force and not q and _queue_load():
+        print(">> 拒绝把非空队列写空（防御：拖动竞态曾清空列表）")
+        return
     try:
         QUEUE_FILE.parent.mkdir(parents=True, exist_ok=True)
         QUEUE_FILE.write_text(json.dumps(q, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -587,7 +590,7 @@ class Handler(BaseHTTPRequestHandler):
                 _queue_save(q)
             self._json({"ok": True, "count": len(q)})
         elif op == "queue-clear":
-            _queue_save([])
+            _queue_save([], force=True)
             self._json({"ok": True, "count": 0})
         elif op == "queue-set-tpl":
             try:
