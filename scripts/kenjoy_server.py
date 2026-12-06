@@ -695,6 +695,10 @@ class Handler(BaseHTTPRequestHandler):
         elif op == "queue-reorder":
             order = [str(p) for p in (body.get("paths") or []) if p]
             q = _queue_load()
+            if len(order) < len(q):
+                # 传入不完整清单（DOM 中途重建/丢项）——拒绝，防队列被裁空
+                self._json({"ok": False, "err": "order 不完整，已忽略"})
+                return
             by = {x["path"]: x for x in q}
             newq = [by.pop(p) for p in order if p in by]
             newq += [x for x in q if x["path"] in by]  # 未提及的保持原相对序排尾

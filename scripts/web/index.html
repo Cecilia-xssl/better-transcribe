@@ -651,6 +651,7 @@ function pileDragEnd(){
 async function commitOrder(){
   const order = Array.from($('stacks').querySelectorAll('.pile'))
     .map(n => (queueData[+n.dataset.qi] || {}).path).filter(Boolean);
+  if(order.length !== queueData.length){ return; }   // 不完整（拖动中途）不提交
   await api('queue-reorder', {paths: order});
   loadQueue();
 }
