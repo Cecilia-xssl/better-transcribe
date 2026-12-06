@@ -101,7 +101,7 @@ def adv_floor_units(ch: str, em: float = EM_UNITS) -> float:
 def adv_units(glyph, ch: str, em: float = EM_UNITS) -> float:
     # 设计宽优先：floor 仅兜底零宽（曾把数字等窄字形撑到 0.55em→间距过大）
     if glyph.advance > 1.0:
-        return glyph.advance
+        return glyph.advance * (1.10 if ch.isdigit() else 1.0)   # 数字微加宽（默认过紧）
     return adv_floor_units(ch, em)
 
 
