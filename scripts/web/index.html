@@ -271,13 +271,6 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
       <input autocomplete="off" type="file" id="_fileInput" multiple accept=".docx,.doc,.pdf,.xlsx,.xlsm,.xmind" hidden onchange="onFilesPicked(event)">
       <span class="hint">队列顺序 = 誊抄顺序，拖拽纸堆可调整</span>
     </div>
-    <div class="row" id="pileBar" hidden style="gap:6px;align-items:center;margin:4px 0">
-      <span class="hint" id="pileBarInfo"></span>
-      <button class="btn mini danger" onclick="pileBatchDel()">删除选中</button>
-      <button class="btn mini" onclick="pileBatchTpl(event)">设模板</button>
-      <button class="btn mini" onclick="pileBatchMove(-1)">上移</button>
-      <button class="btn mini" onclick="pileBatchMove(1)">下移</button>
-    </div>
     <div class="stack-row" id="stacks"></div>
     <div class="hint">拖拽 doc/docx/pdf/乐谱 到此处加入队列；点击纸堆放大预览，左右键翻页；× 从队列移除</div>
     <div class="hint" id="importNote"></div>
@@ -617,7 +610,16 @@ function pileDragStart(e, i){
   dragFrom = i; dragMoved = false; suppressClick = true;
   e.dataTransfer.effectAllowed = 'move';
   e.dataTransfer.setData('text/plain', String(i));
-  e.currentTarget.classList.add('dragging');
+  // 多选拖动：拖选中项整组（相对顺序保持）
+  if(pileSel.has(i)){
+    document.querySelectorAll('.pile').forEach(p => {
+      if(pileSel.has(+p.dataset.qi)) p.classList.add('dragging');
+    });
+    window._pileGroup = [...pileSel].sort((a, b) => a - b);
+  }else{
+    e.currentTarget.classList.add('dragging');
+    window._pileGroup = null;
+  }
 }
 function pileDragOver(e){
   if(dragFrom === null) return;
@@ -627,11 +629,11 @@ function pileDragOver(e){
   if(!over) return;
   const to = +over.dataset.qi;
   if(to === dragFrom) return;
-  const dragging = $('stacks').querySelector('.pile.dragging');
-  if(!dragging) return;
+    const dragEls = [...$('stacks').querySelectorAll('.pile.dragging')];
+    if(!dragEls.length) return;
   dragMoved = true;
   flipReorder(() => {
-    if(to > dragFrom) over.after(dragging); else over.before(dragging);
+      if(to > dragFrom) over.after(...dragEls); else over.before(...dragEls);
   });
   dragFrom = to;
 }
@@ -657,9 +659,6 @@ function pileSync(){
   document.querySelectorAll('.pile').forEach(el => {
     el.classList.toggle('sel', pileSel.has(+el.dataset.qi));
   });
-  const bar = $('pileBar');
-  bar.hidden = pileSel.size === 0;
-  $('pileBarInfo').textContent = pileSel.size ? ('已选 ' + pileSel.size + ' 项') : '';
 }
 function pileMarqueeStart(e){
   if(e.button !== 0) return;
@@ -709,6 +708,9 @@ function pileMarqueeStart(e){
   document.addEventListener('pointerup', up);
 }
 document.addEventListener('pointerdown', pileMarqueeStart);
+document.addEventListener('contextmenu', e => {
+  if(e.target.closest && e.target.closest('#stacks')) pileCtxMenu(e);
+});
 async function pileBatchDel(){
   const n = pileSel.size;
   if(!n) return;
@@ -719,19 +721,41 @@ async function pileBatchDel(){
   await loadQueue();
   pileSync();
 }
-function pileBatchTpl(e){
-  e.stopPropagation();
-  if(!pileSel.size){ uiAlert('请先长按框选文件'); return; }
+function pileCtxMenu(e){
+  // 右键：设置模板 / 删除（仿元素列表右键）
+  e.preventDefault();
+  const pile = e.target.closest ? e.target.closest('.pile') : null;
+  if(pile){
+    const i = +pile.dataset.qi;
+    if(!pileSel.has(i)){
+      pileSel = new Set([i]);
+      pileSync();
+    }
+  }
+  if(!pileSel.size) return;
+  const menu = $('ctxmenu');
+  menu.innerHTML = '<div onclick="pileMenuTpl()">设置模板…</div>' +
+    '<div class="danger" onclick="pileMenuDel()">删除（' + pileSel.size + '）</div>';
+  menu.hidden = false;
+  menu.style.left = Math.min(e.clientX, innerWidth - 180) + 'px';
+  menu.style.top = Math.min(e.clientY, innerHeight - 120) + 'px';
+}
+function pileMenuTpl(){
   api('tpl-list').then(j => {
     const names = (j.names || []).map(nm =>
       '<div onclick="pileApplyTpl(\'' + String(nm).replace(/'/g, "\\'") + '\')">' +
       (nm === '' ? '照抄（无模板）' : (nm === '默认' ? '默认模板' : esc(nm))) + '</div>').join('');
     const menu = $('ctxmenu');
-    menu.innerHTML = names;
+    menu.innerHTML = '<div onclick="pileCtxBack()">← 返回</div><div class="sep"></div>' + names;
     menu.hidden = false;
-    menu.style.left = Math.min(e.clientX || 300, innerWidth - 200) + 'px';
-    menu.style.top = Math.min(e.clientY || 200, innerHeight - 260) + 'px';
   });
+}
+function pileCtxBack(){
+  $('ctxmenu').hidden = true;
+}
+async function pileMenuDel(){
+  $('ctxmenu').hidden = true;
+  await pileBatchDel();
 }
 async function pileApplyTpl(name){
   $('ctxmenu').hidden = true;
@@ -740,19 +764,6 @@ async function pileApplyTpl(name){
     if(queueData[i]) queueData[i].tpl = name;
   }
   renderStacks();
-  pileSync();
-  autoPreview(false);
-}
-async function pileBatchMove(dir){
-  const idx = [...pileSel].sort((a, b) => (dir < 0 ? a - b : b - a));
-  for(const i of idx){
-    const j = i + dir;
-    if(j < 0 || j >= queueData.length) continue;
-    const tmp = queueData[i]; queueData[i] = queueData[j]; queueData[j] = tmp;
-  }
-  pileSel = new Set([...pileSel].map(i => i + dir).filter(i => i >= 0 && i < queueData.length));
-  await api('queue-reorder', {paths: queueData.map(q => q.path)});
-  await loadQueue();
   pileSync();
   autoPreview(false);
 }
