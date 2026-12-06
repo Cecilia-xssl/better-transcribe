@@ -435,7 +435,19 @@ def main() -> int:
         manifest_files.append({"idx": ri2, "name": rp0.stem, "page_count": len(rpages),
                                "ymarks": ymarks})
     from datetime import datetime, timezone
-    manifest = {"generated": datetime.now(timezone.utc).isoformat(), "files": manifest_files}
+    # 增量预览：保留本次未重排文件的旧页图记录（only_idx 只跑一份时其余不丢）
+    _old_mf = {}
+    try:
+        _prev = pages_dir / "manifest.json"
+        if _prev.exists():
+            _old_mf = {f.get("name"): f for f in
+                       json.loads(_prev.read_text(encoding="utf-8")).get("files", [])}
+    except Exception:
+        pass
+    _new_names = {f.get("name") for f in manifest_files}
+    merged_files = manifest_files + [f for n, f in _old_mf.items() if n not in _new_names]
+    merged_files.sort(key=lambda f: f.get("idx", 0))
+    manifest = {"generated": datetime.now(timezone.utc).isoformat(), "files": merged_files}
     (pages_dir / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"逐页预览：{pages_dir}（{len(manifest_files)} 份）")

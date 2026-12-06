@@ -444,6 +444,39 @@ class Handler(BaseHTTPRequestHandler):
 
         if op in ("start", "resume", "preview"):
             args = _task_args(body)
+            if op == "preview" and isinstance(body.get("only_idx"), list):
+                # 增量预览：只重排指定文件（其余保留旧图）
+                _q = _queue_load()
+                _only = set()
+                for k in body["only_idx"]:
+                    try:
+                        _only.add(str(_q[int(k)]["path"]))
+                    except Exception:
+                        pass
+                if _only:
+                    _kept = []
+                    for a, b2 in zip(args, args[1:]):
+                        if a == "--file" and b2 not in _only:
+                            continue
+                        if a == "--file" and b2 in _only:
+                            _kept += [a, b2]
+                        elif a != "--file":
+                            _kept.append(b2 if False else a)
+                    # 简化重建
+                    _kept = []
+                    skip_next = False
+                    for k2, a in enumerate(args):
+                        if skip_next:
+                            skip_next = False
+                            continue
+                        if a == "--file":
+                            nxt = args[k2 + 1] if k2 + 1 < len(args) else ""
+                            if nxt in _only:
+                                _kept += ["--file", nxt]
+                            skip_next = True
+                        else:
+                            _kept.append(a)
+                    args = _kept
             # 实时模板：表单当前值写 template-live，预览/运行所见即所得
             if isinstance(body.get("tpl"), dict):
                 try:
@@ -640,6 +673,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "name": Path(name).stem})
             except Exception as e:
                 self._json({"ok": False, "err": str(e)[:160]})
+        elif op == "tpl-del":
+            name = Path(str(body.get("name") or "")).stem
+            p = OUTBOX / "templates" / (name + ".json")
+            if p.exists():
+                p.unlink()
+                self._json({"ok": True})
+            else:
+                self._json({"ok": False, "err": "模板不存在"})
         elif op == "tpl-save-as":
             name = re.sub(r"[^\w\u4e00-\u9fff.-]", "_", str(body.get("name") or ""))[:60].strip(". ")
             if not name:

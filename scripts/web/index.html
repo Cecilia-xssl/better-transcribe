@@ -74,7 +74,7 @@ table.slots input{width:100%;min-width:40px;padding:4px 5px;font-size:12.5px;bor
 table.slots input.sname{min-width:56px}
 table.slots input.sval{min-width:76px}
 table.slots input.sp{min-width:50px}
-table.slots td.vcell{display:flex;gap:4px;align-items:center}
+table.slots td.vcell{display:flex;gap:4px;align-items:center}.vcell input{flex:1;min-width:0}
 table.slots select.smode{font-size:11px;padding:3px 2px;border:1px solid #d0d5dd;border-radius:6px;background:#fff;color:#475467;width:48px;flex:none}
 table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;border-color:#e8c878}
 .divider{height:1px;background:#eef0f3;margin:12px 0}
@@ -157,6 +157,10 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
 .tplbadge.on{background:#059669;color:#fff;border-color:#047857}
 .tplbadge:hover{filter:brightness(1.08)}
 #ctxmenu > div.cur{background:#e8f0fe;font-weight:600}
+#ctxmenu .tplitem{position:relative;padding-right:28px}
+#ctxmenu .tplitem .delx{position:absolute;right:4px;top:50%;transform:translateY(-50%);
+  width:18px;height:18px;font-size:11px;line-height:1}
+#ctxmenu .tplitem.sel{background:#e8f0fe;outline:1px solid #4a7dfc}
 .pile-name{margin-top:5px;font-size:12px;color:#344054;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pile-pages{font-size:11px;color:#98a2b3}
 .pile:hover .pcard.c1{border-color:#84adff}
@@ -662,12 +666,18 @@ async function runOp(op){
   refresh();
 }
 let previewTimer = null;
-async function autoPreview(){
+async function autoPreview(full){
   // 队列变化后自动生成预览（合并短时间内的连续导入）
+  // full=手动全量；否则只重排起点文件（模板改动不必全队列重跑）
   clearTimeout(previewTimer);
   previewTimer = setTimeout(async () => {
     $('importNote').innerHTML = '<span class="spin"></span>正在生成预览…';
-    const j = await api('preview', taskBody());
+    const body = taskBody();
+    if(!full){
+      const s = startState();
+      body.only_idx = [Math.max(0, s.rep - 1)];
+    }
+    const j = await api('preview', body);
     if(!j.ok) $('importNote').textContent = '预览失败: ' + (j.err || '');
   }, 500);
 }
@@ -902,7 +912,7 @@ function addSlotRow(name, value, x, y, size, mw, pages, enabled, mode){
   const isFx = mode === 'formula';
   const ph4 = isFx ? 'stem 或 stem + " " + str(idx)' : (name === '题目' ? '留空=文件名' : '');
   tr.innerHTML = '<td><input autocomplete="off" class="sname" value="' + esc(name) + '"></td>' +
-    '<td class="vcell"><select class="smode"><option value="text"' + (isFx ? '' : ' selected') + '>文本</option>' +
+    '<td class="vcell"><select class="smode" style="width:58px;flex:0 0 58px"><option value="text"' + (isFx ? '' : ' selected') + '>文本</option>' +
     '<option value="formula"' + (isFx ? ' selected' : '') + '>公式</option></select>' +
     '<input autocomplete="off" class="sval' + (isFx ? ' fx' : '') + '" value="' + esc(value) + '" placeholder="' + ph4 + '"></td>' +
     '<td><input autocomplete="off" class="sx" value="' + esc(x) + '"></td>' +
@@ -1067,19 +1077,99 @@ function tplPick(i, e){
   const q = queueData[i];
   if(!q) return;
   api('tpl-list').then(j => {
-    const names = '<div onclick="tplSaveAs()">＋ 另存当前设计为新模板…</div><div class="sep"></div>' +
-      (j.names || []).map(n => {
+    const names = (j.names || []).map(n => {
       const label = n === '' ? '照抄（无模板）' : (n === '默认' ? '默认模板' : n);
-      const sel = (q.tpl || '') === n ? ' class="cur"' : '';
-      return `<div${sel} onclick="tplSet(${i},'${n.replace(/'/g, "\'")}')">${label}</div>`;
+      const cur = (q.tpl || '') === n ? ' cur' : '';
+      const x = (n === '' || n === '默认') ? '' :
+        ' <b class="delx" data-name="' + esc(n) + '" title="删除模板">×</b>';
+      return '<div class="tplitem' + cur + '" data-name="' + esc(n) + '">' + label + x + '</div>';
     }).join('');
-    const m = $('ctxmenu');
-    m.innerHTML = names;
-    m.hidden = false;
-    const mw = 170, mh = 220;
-    m.style.left = Math.min(e.clientX, innerWidth - mw) + 'px';
-    m.style.top = Math.min(e.clientY, innerHeight - mh) + 'px';
+    const menu = $('ctxmenu');
+    menu.innerHTML = '<div onclick="tplSaveAs()">＋ 另存当前设计为新模板…</div><div class="sep"></div>' +
+      names + '<div class="sep"></div><div class="danger" onclick="tplDelSel(' + i + ')">删除选中模板</div>';
+    menu.hidden = false;
+    menu.querySelectorAll('.tplitem').forEach(el => {
+      el.addEventListener('click', ev => {
+        if(ev.target.closest('.delx')){
+          ev.stopPropagation();
+          tplDelOne(el.dataset.name, i);
+          return;
+        }
+        if(window._tplMarquee){ return; }
+        tplSet(i, el.dataset.name);
+      });
+    });
+    menu.onpointerdown = ev => tplMarqueeStart(ev, menu);
+    const mw = 220, mh = 280;
+    menu.style.left = Math.min(e.clientX, innerWidth - mw) + 'px';
+    menu.style.top = Math.min(e.clientY, innerHeight - mh) + 'px';
   });
+}
+function tplDelOne(name, qi){
+  uiConfirm('删除模板「' + (name || '默认') + '」？').then(ok => {
+    if(!ok) return;
+    api('tpl-del', {name: name}).then(() => {
+      if(queueData[qi] && queueData[qi].tpl === name){ tplSet(qi, ''); }
+      else { tplPick(qi, {clientX: innerWidth / 2, clientY: 200, stopPropagation(){} }); }
+    });
+  });
+}
+function tplDelSel(qi){
+  const items = [...$('ctxmenu').querySelectorAll('.tplitem.sel')].map(el => el.dataset.name)
+    .filter(n => n && n !== '默认');
+  if(!items.length){ uiAlert('请先长按框选要删除的模板'); return; }
+  uiConfirm('删除所选 ' + items.length + ' 个模板？\n' + items.join('、')).then(async ok => {
+    if(!ok) return;
+    for(const n of items){ await api('tpl-del', {name: n}); }
+    tplPick(qi, {clientX: innerWidth / 2, clientY: 200, stopPropagation(){} });
+  });
+}
+/* 模板菜单：长按框选多选（仿内容块） */
+function tplMarqueeStart(e, menu){
+  if(e.button !== 0) return;
+  if(e.target.closest('.delx')) return;
+  const t0 = {x: e.clientX, y: e.clientY};
+  let el = null, active = false;
+  const timer = setTimeout(() => {
+    active = true;
+    window._tplMarquee = true;
+    el = document.createElement('div');
+    el.className = 'marquee';
+    document.body.appendChild(el);
+    update(t0.x, t0.y);
+  }, 100);
+  function update(x, y){
+    if(!el) return;
+    const L = Math.min(t0.x, x), T = Math.min(t0.y, y);
+    el.style.left = L + 'px'; el.style.top = T + 'px';
+    el.style.width = Math.abs(x - t0.x) + 'px';
+    el.style.height = Math.abs(y - t0.y) + 'px';
+    const r = el.getBoundingClientRect();
+    menu.querySelectorAll('.tplitem').forEach(it => {
+      const b = it.getBoundingClientRect();
+      const hit = !(b.right < r.left || b.left > r.right || b.bottom < r.top || b.top > r.bottom);
+      it.classList.toggle('sel', hit);
+    });
+  }
+  const move = ev => {
+    if(!active){
+      if(Math.abs(ev.clientX - t0.x) > 8 || Math.abs(ev.clientY - t0.y) > 8){
+        clearTimeout(timer);
+        cleanup();
+      }
+      return;
+    }
+    update(ev.clientX, ev.clientY);
+  };
+  const up = () => { clearTimeout(timer); cleanup(); };
+  function cleanup(){
+    if(el){ el.remove(); el = null; }
+    document.removeEventListener('pointermove', move);
+    document.removeEventListener('pointerup', up);
+    setTimeout(() => { window._tplMarquee = false; }, 150);
+  }
+  document.addEventListener('pointermove', move);
+  document.addEventListener('pointerup', up);
 }
 async function tplSet(i, name){
   $('ctxmenu').hidden = true;
@@ -1512,11 +1602,11 @@ function collectMix(){
 let _prevTimer = null;
 function markPreviewDirty(){
   clearTimeout(_prevTimer);
-  _prevTimer = setTimeout(() => { if(!$('run') || !$('run').classList.contains('on')) autoPreview(); }, 2000);
+  _prevTimer = setTimeout(() => { if(!$('run') || !$('run').classList.contains('on')) autoPreview(false); }, 2000);
 }
 function refreshPreviewNow(){
   clearTimeout(_prevTimer);
-  autoPreview();
+  autoPreview(true);   // 手动=全量
 }
 document.addEventListener('input', e => {
   if(e.target.closest('#contentCard') || e.target.closest('#row-off') || e.target.closest('#row-tilt')
