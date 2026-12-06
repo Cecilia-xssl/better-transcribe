@@ -242,6 +242,34 @@ def _find_soffice() -> Path | None:
     return None
 
 
+def sanitize_docx(path: Path) -> Path:
+    """剔除 docx zip 里的非法成员名（如 'NULL'）——python-docx 读到即 KeyError 崩。"""
+    import zipfile as _zf
+    try:
+        with _zf.ZipFile(path) as z:
+            bad = [n for n in z.namelist() if not n or n.upper() == "NULL" or ".." in n]
+            if not bad:
+                return path
+            data = {n: z.read(n) for n in z.namelist() if n not in bad}
+    except Exception:
+        return path
+    # rels 里指向坏条目的关系也剔除（否则 walk 到缺失部件再崩）
+    import re as _re
+    for n in list(data):
+        if n.endswith(".rels"):
+            xml = data[n].decode("utf-8", errors="ignore")
+            xml2 = _re.sub(r'<Relationship[^>]*(?:Target|TargetMode)="[^"]*NULL[^"]*"[^>]*/>', "", xml, flags=_re.I)
+            if xml2 != xml:
+                data[n] = xml2.encode("utf-8")
+    tmp = path.with_suffix(path.suffix + ".clean")
+    with _zf.ZipFile(tmp, "w", _zf.ZIP_DEFLATED) as z:
+        for n, blob in data.items():
+            z.writestr(n, blob)
+    tmp.replace(path)
+    print(f"  [sanitize] 剔除坏 zip 条目 {len(bad)} 个：{path.name}")
+    return path
+
+
 def ensure_docx(path: str | Path, out_dir: Path | None = None) -> Path:
     """确保输入是 .docx：.doc / .pdf 自动转换，.docx 原样返回。
 
@@ -276,7 +304,7 @@ def ensure_docx(path: str | Path, out_dir: Path | None = None) -> Path:
         return xlsx_to_docx(src, dst)
 
     if suffix != ".doc":
-        return src
+        return sanitize_docx(src)
 
     out_dir = out_dir or (Path.home() / ".KenjoyDraw" / "mimo-outbox" / "docx-cache")
     out_dir.mkdir(parents=True, exist_ok=True)

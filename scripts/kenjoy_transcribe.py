@@ -373,7 +373,11 @@ def main() -> int:
             return heads, r
 
         ctx_r = make_ctx(getattr(font, 'font_mix', None))
-        heads, res = render(ctx_r)
+        try:
+            heads, res = render(ctx_r)
+        except Exception as e:
+            print(f"排版失败 {rp0.name}：{e}（跳过，继续下一份）", file=sys.stderr)
+            continue
         _ms = getattr(ctx_r, "_mix_stats", None)
         if _ms:
             _names = {id(f): getattr(f, "_kenjoy_name", "?") for f, _w in (getattr(font, "font_mix", None) or [])}
@@ -386,7 +390,10 @@ def main() -> int:
             fb.ensure(singles)  # 缺字拉取（缓存后离线）
             ctx_r = make_ctx(getattr(font, 'font_mix', None))
             ctx_r.fallback = fb
-            heads, res = render(ctx_r)
+            try:
+                heads, res = render(ctx_r)
+            except Exception:
+                pass   # 重渲失败保底：沿用首次结果
 
         pages = list(res.pages)
         if not pages:
