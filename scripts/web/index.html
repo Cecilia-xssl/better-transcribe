@@ -608,6 +608,7 @@ function flipReorder(mutate){
 }
 function pileDragStart(e, i){
   dragFrom = i; dragMoved = false; suppressClick = true;
+  pileMarkPaths();
   e.dataTransfer.effectAllowed = 'move';
   e.dataTransfer.setData('text/plain', String(i));
   // 多选拖动：拖选中项整组（相对顺序保持）
@@ -655,10 +656,21 @@ async function commitOrder(){
 }
 /* 纸堆：长按框选多选 + 批量操作 */
 let pileSel = new Set();
+let _pileSelPaths = null;
 function pileSync(){
+  // 选中按文件身份（path）恢复：排序/拖动后索引漂移曾使高亮落到别的项
+  if(_pileSelPaths){
+    const paths = _pileSelPaths;
+    pileSel = new Set();
+    queueData.forEach((q, i) => { if(paths.includes(q.path)) pileSel.add(i); });
+    if(!pileSel.size && paths.length){ _pileSelPaths = null; }
+  }
   document.querySelectorAll('.pile').forEach(el => {
     el.classList.toggle('sel', pileSel.has(+el.dataset.qi));
   });
+}
+function pileMarkPaths(){
+  _pileSelPaths = [...pileSel].map(i => (queueData[i] || {}).path).filter(Boolean);
 }
 function pileMarqueeStart(e){
   if(e.button !== 0) return;
@@ -732,6 +744,7 @@ function pileCtxMenu(e){
     const i = +pile.dataset.qi;
     if(!pileSel.has(i)){
       pileSel = new Set([i]);
+      pileMarkPaths();
       pileSync();
     }
   }
@@ -774,6 +787,7 @@ function pileClick(i){
   if(dragMoved || suppressClick){ dragMoved = false; suppressClick = false; return; }
   if(window._pileDrag){ return; }
   pileSel = new Set([i]);
+  pileMarkPaths();
   pileSync();
   const q = queueData[i];
   if(!q) return;
