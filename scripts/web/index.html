@@ -693,7 +693,8 @@ function pileMarqueeStart(e){
   }
   const move = ev => {
     if(!active){
-      if(Math.abs(ev.clientX - t0.x) > 8 || Math.abs(ev.clientY - t0.y) > 8){ clearTimeout(timer); cleanup(); }
+      // 未到长按阈值前容忍手抖（曾 8px 即误取消→体感无法框选）
+      if(Math.abs(ev.clientX - t0.x) > 24 || Math.abs(ev.clientY - t0.y) > 24){ clearTimeout(timer); cleanup(); }
       return;
     }
     update(ev.clientX, ev.clientY);
