@@ -663,7 +663,8 @@ function pileSync(){
 function pileMarqueeStart(e){
   if(e.button !== 0) return;
   if(window._pileDrag) return;
-  if(e.target.closest('.pile-x') || e.target.closest('.tplbadge') || e.target.closest('#pileBar')) return;
+  if(e.target.closest('.pile-x') || e.target.closest('.tplbadge')) return;
+  if(e.target.closest('.pile')) return;   // 卡片内=拖动排序，不产生框选
   if(!e.target.closest('#stacks')) return;
   const t0 = {x: e.clientX, y: e.clientY};
   let el = null, active = false;
