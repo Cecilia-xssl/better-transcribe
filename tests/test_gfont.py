@@ -1,0 +1,52 @@
+import io
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts" / "headless"))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from gfont import GFont
+from kenjoy_common import find_font
+
+
+def glyph_data(ch, x=10.0):
+    return struct.pack(">HHH6fI3B", ord(ch), 0, 6, 0, -100, x, 0, 5, 0, 3, 0, 1, 0)
+
+
+class GFontTest(unittest.TestCase):
+    def make_font(self, entries):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "小字库.gfont"
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+            for key, data in entries:
+                zf.writestr(key, data)
+        path.write_bytes(b"gfont-v1" + archive.getvalue())
+        self.assertEqual(find_font(str(path)), path)
+        font = GFont(path)
+        self.addCleanup(font.close)
+        return font
+
+    def test_aliases_preview_and_pen_lifts(self):
+        font = self.make_font([
+            ("glyphs/00065", glyph_data("A", 99)), ("65", glyph_data("A")),
+            ("00066", glyph_data("B")), ("info.txt", b"metadata"),
+        ])
+        self.assertEqual(font.chars(), ["A", "B"])
+        self.assertEqual(font.preview_chars(), "AB")
+        self.assertEqual(font.glyph("A").strokes, [[(0, -100), (10, 0)], [(5, 0), (5, 0)]])
+        self.assertEqual(font.glyph("B").advance, 10)
+
+    def test_invalid_coordinates_and_lengths(self):
+        for raw in [b"", glyph_data("A")[:-1], glyph_data("A", float("nan")),
+                    struct.pack(">HHH", 65, 0, 3) + bytes(16)]:
+            with self.subTest(raw=raw):
+                font = self.make_font([("65", raw)])
+                with self.assertRaisesRegex(ValueError, "字形 'A'"):
+                    font.glyph("A")

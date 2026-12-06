@@ -128,6 +128,9 @@ def find_font(name: str, cfg: dict | None = None) -> Path | None:
     """按文件名找 .gfont（多根搜索）；找不到返回 None。"""
     if not name:
         return None
+    path = Path(name)
+    if path.is_absolute():
+        return path if path.is_file() else None
     for d in font_search_dirs(cfg):
         for cand in (name, name + ".gfont", name + ".ttf", name + ".otf"):
             p = d / cand

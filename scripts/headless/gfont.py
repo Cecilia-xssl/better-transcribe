@@ -10,9 +10,11 @@ flags 每点一字节：0x00 = 笔画起点（抬笔移过去再落笔），0x01
 from __future__ import annotations
 
 import io
+import math
 import struct
 import zipfile
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 
 EM_UNITS = 470.0  # 字身高度（单位/字身），经验值
@@ -35,12 +37,23 @@ class GFont:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         raw = self.path.read_bytes()
-        zpos = raw.find(b"PK\x03\x04")
-        if zpos < 0:
-            raise ValueError(f"不是 gfont（无 ZIP 段）: {self.path}")
         self.header = raw[:8]
-        self._zf = zipfile.ZipFile(io.BytesIO(raw[zpos:]))
-        self._names = set(self._zf.namelist())
+        # ZipFile 根据中央目录定位 ZIP，允许 gfont 在 ZIP 前附加数据。
+        try:
+            self._zf = zipfile.ZipFile(io.BytesIO(raw))
+        except zipfile.BadZipFile as exc:
+            raise ValueError(f"不是有效的 gfont（ZIP 段损坏）: {self.path}") from exc
+        self._entries: dict[str, str] = {}
+        for name in self._zf.namelist():
+            code = name.rsplit("/", 1)[-1]
+            if not (code.isascii() and code.isdecimal()):
+                continue
+            digits = code.lstrip("0") or "0"
+            if len(digits) > 7 or int(digits) > 0x10ffff:
+                continue
+            ch = chr(int(digits))
+            if ch not in self._entries or name == digits:
+                self._entries[ch] = name
         self._cache: dict[str, Glyph] = {}
 
     @property
@@ -66,33 +79,43 @@ class GFont:
         return self._em
 
     def chars(self) -> list[str]:
-        out = []
-        for n in self._zf.namelist():
-            try:
-                out.append(chr(int(n)))
-            except ValueError:
-                continue
-        return out
+        return list(self._entries)
+
+    def preview_chars(self, limit: int = 6) -> str:
+        """优先预览常用样字，小字库按实际可绘制字形补足。"""
+        sample = []
+        for ch in chain("测试文本段落", self._entries):
+            if ch in self and ch not in sample and ch.isprintable() and not ch.isspace():
+                if any(len(stroke) >= 2 for stroke in self.glyph(ch).strokes):
+                    sample.append(ch)
+                    if len(sample) == limit:
+                        break
+        return "".join(sample)
 
     def __contains__(self, ch: str) -> bool:
-        return str(ord(ch)) in self._names
+        return ch in self._entries
 
     def glyph(self, ch: str) -> Glyph:
         if ch in self._cache:
             return self._cache[ch]
-        key = str(ord(ch))
-        if key not in self._names:
+        if ch not in self._entries:
             raise KeyError(f"字库无此字: {ch!r}")
-        g = self._decode(ch, self._zf.read(key))
+        g = self._decode(ch, self._zf.read(self._entries[ch]))
         self._cache[ch] = g
         return g
 
     @staticmethod
     def _decode(ch: str, raw: bytes) -> Glyph:
+        if len(raw) < 6:
+            raise ValueError(f"字形 {ch!r} 的数据头不完整")
         cp, zero, nfloat = struct.unpack(">HHH", raw[:6])
+        if nfloat % 2 or len(raw) < 10 + 4 * nfloat:
+            raise ValueError(f"字形 {ch!r} 的坐标数据不完整")
         floats = struct.unpack(f">{nfloat}f", raw[6 : 6 + nfloat * 4])
         off = 6 + nfloat * 4
         (nflags,) = struct.unpack(">I", raw[off : off + 4])
+        if nflags > len(raw) - off - 4 or not all(map(math.isfinite, floats)):
+            raise ValueError(f"字形 {ch!r} 的笔画标记或坐标无效")
         flags = raw[off + 4 : off + 4 + nflags]
         points = [(floats[i], floats[i + 1]) for i in range(0, nfloat, 2)]
         strokes: list[list[tuple[float, float]]] = []
@@ -105,6 +128,10 @@ class GFont:
             cur.append(pt)
         if cur:
             strokes.append(cur)
+        # 排版与 G-code 以两点为最短笔画。零长度线段保留单点落笔的位置。
+        for stroke in strokes:
+            if len(stroke) == 1:
+                stroke.append(stroke[0])
         xs = [p[0] for s in strokes for p in s] or [0.0]
         return Glyph(char=ch, strokes=strokes, max_x=max(xs), min_x=min(xs))
 

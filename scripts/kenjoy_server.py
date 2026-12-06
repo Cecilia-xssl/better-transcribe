@@ -591,7 +591,10 @@ class Handler(BaseHTTPRequestHandler):
                 f = _GF(fp)
                 c = _Cx(f, page_w=90, page_h=24, margin_l=0, margin_r=0, margin_t=0, margin_b=0)
                 x = 3.0
-                for ch in "测试文本段落":
+                sample = f.preview_chars()
+                if not sample:
+                    raise ValueError("字库中没有可预览的笔画")
+                for ch in sample:
                     x += _dc(c, ch, x, 16.0, 9.0)
                 im = _I3.new("L", (360, 96), 255)
                 dr = _ID3.Draw(im)
