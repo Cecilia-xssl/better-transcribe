@@ -99,7 +99,10 @@ def adv_floor_units(ch: str, em: float = EM_UNITS) -> float:
 
 
 def adv_units(glyph, ch: str, em: float = EM_UNITS) -> float:
-    return max(glyph.advance, adv_floor_units(ch, em))
+    # 设计宽优先：floor 仅兜底零宽（曾把数字等窄字形撑到 0.55em→间距过大）
+    if glyph.advance > 1.0:
+        return glyph.advance
+    return adv_floor_units(ch, em)
 
 
 def normalize_char(ch: str) -> str:

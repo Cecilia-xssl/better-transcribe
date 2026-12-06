@@ -122,7 +122,7 @@ def render_text(ctx, text: str, x: float, baseline: float,
                 pts.append((cx + ux * cos_a - uy * sin_a + dx,
                             baseline + ux * sin_a + uy * cos_a + dy))
             strokes.append(Stroke(pts))
-        cx += adv_units(g, ch) * s
+        cx += adv_units(g, ch, getattr(f, 'em', EM_UNITS)) * s
     return strokes
 
 
