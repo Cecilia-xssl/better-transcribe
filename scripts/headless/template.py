@@ -21,7 +21,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from layout import EM_UNITS, Stroke, _lookup, adv_units, expand_chars, normalize_char
+from layout import EM_UNITS, Stroke, _lookup, _pick_font, adv_units, expand_chars, normalize_char
 
 
 @dataclass
@@ -73,15 +73,16 @@ class PaperTemplate:
 
 
 def text_width(ctx, text: str, size_mm: float) -> float:
-    s = size_mm / getattr(ctx.font, 'em', EM_UNITS)
     w = 0.0
     for ch in expand_chars(text):
         ch = normalize_char(ch)
         if ch == " ":
             w += size_mm * 0.35
             continue
-        g = _lookup(ctx, ch)
-        w += (adv_units(g, ch) * s) if g else size_mm * 0.9
+        f = _pick_font(ctx, ch)
+        g = _lookup(ctx, ch, f)
+        _em = getattr(f, "em", EM_UNITS)
+        w += (adv_units(g, ch, _em) * (size_mm / _em)) if g else size_mm * 0.9
     return w
 
 
@@ -89,7 +90,7 @@ def render_text(ctx, text: str, x: float, baseline: float,
                 size_mm: float, jitter: float = 0.0,
                 rng: random.Random | None = None) -> list[Stroke]:
     """在指定基线位置书写一行（宽度适配由调用方处理）。"""
-    s = size_mm / getattr(ctx.font, 'em', EM_UNITS)
+    # s 逐字计算（见下）
     strokes: list[Stroke] = []
     cx = x
     for ch in expand_chars(text):
@@ -97,7 +98,9 @@ def render_text(ctx, text: str, x: float, baseline: float,
         if ch == " ":
             cx += size_mm * 0.35
             continue
-        g = _lookup(ctx, ch)
+        f = _pick_font(ctx, ch)   # 混排逐字库（s 随该库 em）
+        g = _lookup(ctx, ch, f)
+        s = size_mm / getattr(f, 'em', EM_UNITS)
         if g is None:
             cx += size_mm * 0.9
             continue

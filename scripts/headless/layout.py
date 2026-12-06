@@ -85,21 +85,21 @@ _ASCII_ALNUM = None  # 惰性编译
 _PUNCT_SMALL = set(".,;:!?')]")
 
 
-def adv_floor_units(ch: str) -> float:
+def adv_floor_units(ch: str, em: float = EM_UNITS) -> float:
     """步进下限（单位）：数字/字母 0.55em、半角标点 0.30em。纯包围盒宽度会挤叠重字。"""
     global _ASCII_ALNUM
     if _ASCII_ALNUM is None:
         import re as _re
         _ASCII_ALNUM = _re.compile(r"[A-Za-z0-9]")
     if _ASCII_ALNUM.match(ch):
-        return EM_UNITS * 0.55
+        return em * 0.55
     if ch in _PUNCT_SMALL:
-        return EM_UNITS * 0.30
+        return em * 0.30
     return 0.0
 
 
-def adv_units(glyph, ch: str) -> float:
-    return max(glyph.advance, adv_floor_units(ch))
+def adv_units(glyph, ch: str, em: float = EM_UNITS) -> float:
+    return max(glyph.advance, adv_floor_units(ch, em))
 
 
 def normalize_char(ch: str) -> str:
@@ -162,7 +162,7 @@ def char_advance_mm(ctx: Ctx, ch: str, size_mm: float, hint=None) -> float:
     if g is None:
         ctx.missing.append(ch)
         return size_mm * 0.9
-    return adv_units(g, ch) * (size_mm / getattr(f, "em", EM_UNITS))
+    return adv_units(g, ch, getattr(f, "em", EM_UNITS)) * (size_mm / getattr(f, "em", EM_UNITS))
 
 
 def draw_char(ctx: Ctx, ch: str, x: float, baseline_y: float, size_mm: float, hint=None) -> float:
