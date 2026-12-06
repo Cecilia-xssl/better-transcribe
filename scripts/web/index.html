@@ -75,7 +75,7 @@ table.slots input{width:100%;min-width:40px;padding:4px 5px;font-size:12.5px;bor
 table.slots input.sname{min-width:56px}
 table.slots input.sval{min-width:76px}
 table.slots input.sp{min-width:50px}
-table.slots td.vcell{display:flex;gap:4px;align-items:center}.vcell input{flex:1;min-width:0}
+table.slots td.vcell{display:flex;gap:4px;align-items:center}#contentCard table.slots .vcell select{flex:0 0 54px;width:54px}#contentCard table.slots .vcell input{flex:1 1 auto;width:auto;min-width:80px}
 table.slots select.smode{font-size:11px;padding:3px 2px;border:1px solid #d0d5dd;border-radius:6px;background:#fff;color:#475467;width:48px;flex:none}
 table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;border-color:#e8c878}
 .divider{height:1px;background:#eef0f3;margin:12px 0}
@@ -1027,7 +1027,7 @@ function fillForm(d){
 }
 function rebuildSlots(){
   const tb = $('slotrows');
-  tb.innerHTML = '<tr><th>栏位</th><th>值</th><th>x</th><th>y</th><th>字高</th><th>最宽</th><th>写入页</th><th>写</th><th></th></tr>';
+  tb.innerHTML = '<tr><th style="width:12%">栏位</th><th style="width:40%">值</th><th style="width:8%">x</th><th style="width:8%">y</th><th style="width:8%">字高</th><th style="width:8%">最宽</th><th style="width:10%">写入页</th><th style="width:6%">写</th><th style="width:6%"></th></tr>';
   for(const name in (tplData.slots || {})){
     const s = tplData.slots[name];
     addSlotRow(name, s.value != null ? s.value : '', s.x, s.y, s.size != null ? s.size : 5,
