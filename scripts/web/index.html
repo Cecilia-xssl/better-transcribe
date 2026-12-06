@@ -662,7 +662,7 @@ function pileSync(){
 }
 function pileMarqueeStart(e){
   if(e.button !== 0) return;
-  if(window._pileDrag) return;
+  window._pileDrag = false;   // 重置卡死标志（上次 up 丢失时无法再框选）
   if(e.target.closest('.pile-x') || e.target.closest('.tplbadge')) return;
   if(e.target.closest('.pile')) return;   // 卡片内=拖动排序，不产生框选
   if(!e.target.closest('#stacks')) return;
@@ -709,6 +709,7 @@ function pileMarqueeStart(e){
   document.addEventListener('pointerup', up);
 }
 document.addEventListener('pointerdown', pileMarqueeStart);
+document.addEventListener('pointerup', () => { setTimeout(() => { window._pileDrag = false; }, 200); });
 document.addEventListener('contextmenu', e => {
   if(e.target.closest && e.target.closest('#stacks')) pileCtxMenu(e);
 });
@@ -918,6 +919,7 @@ function renderStacks(){
       <div class="pile-pages">${m ? m.page_count + ' 页' : '未预览'}</div>
     </div>`;
   }).join('');
+  pileSync();   // 轮询重建后恢复选中高亮
 }
 function openViewer(i, p){
   const s = startState();
