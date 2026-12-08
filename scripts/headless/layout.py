@@ -21,6 +21,9 @@ from gfont import EM_UNITS, GFont
 
 PT2MM = 25.4 / 72.0
 EMU2MM = 1.0 / 36000.0
+# 「字号」模板项的基准：文档内每段字号按 body_pt/REF_PT 等比缩放，
+# 保留标题/正文层级，同时让字号旋钮真正生效（此前 docx 自带字号完全覆盖该值）
+REF_PT = 11.0
 # gfont 字身：顶 -450，基线 0，底 +21（单位）
 EM_TOP = 450.0
 
@@ -701,7 +704,11 @@ def _draw_atom(ctx: Ctx, atom, x: float, baseline: float):
 # ---------- 段落 ----------
 
 def _run_size_mm(run, default_pt: float = 12.0) -> float:
-    pt = run.font.size.pt if run.font.size is not None else default_pt
+    """run 字号(mm)。文档自带字号按「字号」旋钮等比缩放（无字号则直接用旋钮值）。"""
+    if run.font.size is not None:
+        pt = run.font.size.pt * (default_pt / REF_PT)
+    else:
+        pt = default_pt
     return pt * PT2MM
 
 
@@ -789,7 +796,7 @@ def layout_table(ctx: Ctx, tbl: Table, y: float, box_l: float, box_w: float,
     except Exception:
         col_ws = [box_w / n_cols] * n_cols
     pad = 0.8  # 单元格内边距 mm（紧凑）
-    min_sz = 3.2  # 表格字号下限 mm——量测/换行/绘制必须同源取此值，否则文字比格子宽、压线重叠
+    min_sz = 3.2 * (default_pt / REF_PT)  # 表格字号下限 mm（随「字号」缩放）——量测/换行/绘制必须同源取此值，否则文字比格子宽、压线重叠
 
     def csz(r) -> float:
         return max(_run_size_mm(r, default_pt), min_sz)

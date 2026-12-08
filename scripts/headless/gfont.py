@@ -17,7 +17,9 @@ from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
 
-EM_UNITS = 470.0  # 字身高度（单位/字身），经验值
+EM_UNITS = 470.0  # 字身高度兜底（单位）：量测失败时才用
+# em 标定参考字集：覆盖高低/宽窄字形，避免按 ZIP 条目顺序抽样（顺序取决于打包工具）
+EM_REF_CHARS = "永国字文一张威特报告实验专业班次一二三四五六七八九十口日月田中人大小上下"
 BASELINE = 0.0
 
 
@@ -58,25 +60,37 @@ class GFont:
 
     @property
     def em(self) -> float:
-        """字身高度（单位）：抽样量测，不同字库度量不同（blood8≈470）——
-        全局硬编码 470 曾致换库后字号异常变小。"""
+        """字身高度（单位）：按参考字集量测（缺字时退回抽样）。
+
+        各字库单位尺度差 200 倍（blood8≈570、苏一诺≈78、奎享手写体2≈3），
+        只做相对归一，不设绝对下限——曾有 max(100.0,…) 把苏一诺压到名义尺寸
+        0.67 倍（blood8 是 0.81 倍），表现为"该字体怎么调都偏小"。
+        """
         if getattr(self, "_em", None) is None:
-            hs = []
-            for ch in self.chars()[:120]:
-                try:
-                    g = self.glyph(ch)
-                except Exception:
-                    continue
-                ys = [y for st in g.strokes for _x, y in st]
-                if ys:
-                    hs.append(max(ys) - min(ys))
+            hs = self._em_samples(EM_REF_CHARS)
+            if len(hs) < 6:   # 参考字缺失太多（生僻小字库）→ 退回条目抽样
+                hs = self._em_samples(self.chars()[:120])
             if hs:
                 hs.sort()
-                # p75：中位会被稀疏小字库拉低→其余字相对爆大（自制库实证）
-                self._em = max(100.0, hs[int(len(hs) * 0.85)] * 1.05)
+                # p85：中位会被稀疏小字库拉低→其余字相对爆大（自制库实证）
+                self._em = max(1.0, hs[int(len(hs) * 0.85)] * 1.05)
             else:
                 self._em = EM_UNITS
         return self._em
+
+    def _em_samples(self, chars) -> list[float]:
+        hs = []
+        for ch in chars:
+            if ch not in self._entries:
+                continue
+            try:
+                g = self.glyph(ch)
+            except Exception:
+                continue
+            ys = [y for st in g.strokes for _x, y in st]
+            if ys:
+                hs.append(max(ys) - min(ys))
+        return hs
 
     def chars(self) -> list[str]:
         return list(self._entries)
