@@ -129,6 +129,13 @@ def main() -> int:
               margin_l=args.margin, margin_r=args.margin,
               margin_t=args.margin, margin_b=args.margin)
     ctx.jitter_pct = args.jitter
+    _fb_name = str(td.get("fallback_font") if td.get("fallback_font") is not None
+                   else (cfg.get("fallback_font") or cfg.get("default_font") or "")).strip()
+    if _fb_name and _fb_name.lower() not in ("none", "off", "no", "无", "关闭"):
+        _fb_path = kc.find_font(_fb_name, cfg)
+        if _fb_path:
+            ctx.fallback = GFont(_fb_path)
+            print(f"缺字兜底字库：{_fb_path.name}")
     ctx.draw_charts = bool(td.get("draw_charts", True))
     ctx.draw_images = bool(td.get("draw_images", True))
     res = layout_docx(docx_path, font, ctx, potrace_exe=potrace,
@@ -146,7 +153,8 @@ def main() -> int:
                    margin_l=args.margin, margin_r=args.margin,
                    margin_t=args.margin, margin_b=args.margin)
         ctx2.jitter_pct = args.jitter
-        ctx2.fallback = fb
+        ctx2.fallback = ctx.fallback   # 一级：仿手写兜底字库
+        ctx2.fallback2 = fb            # 二级：骨架笔顺库
         ctx2.draw_charts = bool(td.get("draw_charts", True))
         ctx2.draw_images = bool(td.get("draw_images", True))
         res = layout_docx(docx_path, font, ctx2, potrace_exe=potrace,

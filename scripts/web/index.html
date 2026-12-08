@@ -365,6 +365,9 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
         </div>
       </div>
       <div class="hint" style="margin:2px 0 2px">整条=100%，拖分界线调权重（精度 1%）；点色段选中，气泡内 × 删除</div>
+      <div class="row" style="margin:6px 0 0;align-items:center;gap:6px">
+        <label class="f" title="当前字库没有的字，自动从这个仿手写字库取字形；不选=用机器默认字库">缺字兜底 <input autocomplete="off" type="text" id="fbf" class="xs" style="width:170px;cursor:pointer" readonly placeholder="默认字库" onclick="fallbackPick(event)"></label>
+      </div>
     </div>
     <div class="card" id="contentCard">
       <h3>内容</h3>
@@ -1009,6 +1012,7 @@ document.addEventListener('keydown', e => {
 /* ---------- 模板表单 ---------- */
 function fillForm(d){
   if($('bpt')) $('bpt').value = d.body_pt != null ? d.body_pt : 11;
+  if($('fbf')) $('fbf').value = d.fallback_font || '';
   loadFonts(d.font || '');
   if($('mixBar')){
     $('mixBar').innerHTML = '';
@@ -1502,6 +1506,30 @@ function mixAdd(e){
     menu.style.top = Math.min(r.clientY, innerHeight - mh) + 'px';
   });
 }
+/* 缺字兜底字库：复用字体菜单（首项=默认字库，次项=关闭兜底） */
+function fallbackPick(e){
+  if(e){ e.stopPropagation(); e.preventDefault(); }
+  api('fonts').then(j => {
+    const names = (j.names || []).filter(n => n);
+    const menu = $('ctxmenu');
+    menu.innerHTML =
+      '<div onclick="fallbackSet(\'\')">(默认字库)</div>' +
+      '<div onclick="fallbackSet(\'none\')">(关闭缺字兜底)</div>' +
+      names.map(n => '<div onclick="fallbackSet(\'' + String(n).replace(/'/g, "\\'") + '\')">' + esc(n) + '</div>').join('');
+    menu.hidden = false;
+    const mw = 260, mh = 320;
+    const r = e && e.clientX ? {clientX: e.clientX, clientY: e.clientY}
+                             : (function(){ const b = $('fbf').getBoundingClientRect();
+                                            return {clientX: b.left, clientY: b.bottom}; })();
+    menu.style.left = Math.max(4, Math.min(r.clientX, innerWidth - mw)) + 'px';
+    menu.style.top = Math.max(4, Math.min(r.clientY, innerHeight - mh)) + 'px';
+  });
+}
+function fallbackSet(v){
+  $('ctxmenu').hidden = true;
+  $('fbf').value = (v === 'none') ? 'none' : (v || '');
+  if(typeof fontMark === 'function') fontMark();   // 预览防抖刷新
+}
 const _fpCache = {};
 function mixLabelsPlace(){
   // 标签=与段同 %时间线（transition 同步移动）——读 rect 会固化动画中间值
@@ -1884,6 +1912,7 @@ function collectTpl(){
     font: ($('mixBar') && collectMix()[0] ? collectMix()[0].name : ''),
     font_mix: $('mixBar') ? collectMix() : [],
     body_pt: num($('bpt').value, 11),
+    fallback_font: ($('fbf') ? $('fbf').value.trim() : ''),
     tilt_x: Math.max(-1, Math.min(1, num($('tlx').value))),
     tilt_y: Math.max(-1, Math.min(1, num($('tly').value))),
     park_x: num($('pkx').value), park_y: num($('pky').value),

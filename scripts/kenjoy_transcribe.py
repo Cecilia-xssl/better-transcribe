@@ -202,11 +202,36 @@ def main() -> int:
         return _gfont_cache[key]
 
     font = _load_gfont(font_path, font_name)
+
+    _fb_cache: dict = {}
+
+    def fallback_gfont(design: dict | None):
+        """缺字兜底字库：模板 fallback_font > 配置 fallback_font > 机器默认字库。
+
+        留空 = 用默认字库自动兜底；"none"/"off"/"无" = 关闭兜底。
+        """
+        raw = (str((design or {}).get("fallback_font") or "").strip()
+               or str(cfg.get("fallback_font") or cfg.get("default_font") or "").strip())
+        if not raw or raw.lower() in ("none", "off", "no", "无", "关闭"):
+            return None
+        if raw in _fb_cache:
+            return _fb_cache[raw]
+        p = kc.find_font(raw, cfg)
+        if not p:
+            print(f"  兜底字库不可用：{raw}（缺字将留空）", file=sys.stderr)
+            _fb_cache[raw] = None
+            return None
+        fb = _load_gfont(p, raw)
+        _fb_cache[raw] = fb
+        print(f"  缺字兜底字库：{Path(p).name}")
+        return fb
+
     ctx = Ctx(font, page_w=tpl.paper_w, page_h=tpl.paper_h,
               margin_l=0, margin_r=0, margin_t=0, margin_b=0)
     ctx.jitter_pct = args.jitter
     ctx.draw_charts = bool(td.get("draw_charts", True))  # 图表/CAD/SVG 描摹
     ctx.draw_images = bool(td.get("draw_images", True))  # 照片素描描摹
+    ctx.fallback = fallback_gfont(td)
 
     # 报告清单：显式 --file（按给定顺序，不受跳过过滤）优先；否则扫描目录
     if args.file:
@@ -244,6 +269,7 @@ def main() -> int:
         c.draw_images = bool(td.get("draw_images", True))
         c.font_mix = fmix   # 显式传参（闭包读全局 font 曾致混排失效）
         c._mix_stats = {}
+        c.fallback = fallback_gfont(td)   # 逐文件模板可各自指定兜底字库
         return c
 
     batch_pages = []
@@ -381,19 +407,29 @@ def main() -> int:
         _ms = getattr(ctx_r, "_mix_stats", None)
         if _ms:
             _names = {id(f): getattr(f, "_kenjoy_name", "?") for f, _w in (getattr(font, "font_mix", None) or [])}
-            _parts = [f"{_names.get(k, '?')} {v} 字" for k, v in _ms.items()]
-            print(f"  混排实测：{' / '.join(_parts)}")
+            _parts = [f"{_names.get(k, '?')} {v} 字" for k, v in _ms.items() if isinstance(k, int)]
+            if _parts:
+                print(f"  混排实测：{' / '.join(_parts)}")
         singles = [m for m in sorted(set(res.missing)) if len(m) == 1]
         if singles:
             from hw_fallback import HanziFallback
             fb = HanziFallback()
-            fb.ensure(singles)  # 缺字拉取（缓存后离线）
+            fb.ensure(singles)  # 兜底字库也没有的字→骨架笔顺库（联网拉取，缓存后离线）
             ctx_r = make_ctx(getattr(font, 'font_mix', None))
-            ctx_r.fallback = fb
+            ctx_r.fallback2 = fb   # 二级兜底：保留仿手写兜底字库
             try:
                 heads, res = render(ctx_r)
             except Exception:
                 pass   # 重渲失败保底：沿用首次结果
+
+        _fbs = getattr(ctx_r, "_fb_stats", None)
+        if _fbs:
+            _fbn = {}
+            for _f in (getattr(ctx_r, "fallback", None), getattr(ctx_r, "fallback2", None)):
+                if _f is not None:
+                    _fbn[id(_f)] = getattr(_f, "_kenjoy_name", "") or "骨架兜底"
+            print("  兜底补字：" + " / ".join(
+                f"{_fbn.get(k, '?')} {v} 字" for k, v in _fbs.items()))
 
         pages = list(res.pages)
         if not pages:

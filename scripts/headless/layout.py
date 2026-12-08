@@ -60,7 +60,9 @@ class Ctx:
         self.missing: list[str] = []
         self.jitter_pct: float = 0.0   # 0~10，逐字随机偏移/缩放/旋转
         self._rng = None
-        self.fallback = None  # HanziFallback | None
+        self.fallback = None  # 兜底仿手写字库（缺字自动取字形，GFont 或兼容对象）
+        self.fallback2 = None  # 二级兜底（骨架笔顺库，可联网拉取）
+        self._fb_stats: dict = {}  # 兜底补字计数 {id(字库): 字数}
         self.font_mix = None  # [(GFont, weight), ...] 多字库组合（空=单库）
         self.draw_charts: bool = False  # 描摹图表类图（统计图表/CAD/SVG 线稿）
         self.draw_images: bool = False  # 描摹照片类图（素描化排线）
@@ -147,28 +149,49 @@ def _pick_font(ctx: Ctx, ch: str, hint=None):
     return cands[-1][0]
 
 
-def _lookup(ctx: Ctx, ch: str, hint=None):
-    """gfont 优先，开源兜底。"""
+def _owner_with(ctx: Ctx, ch: str, hint=None):
+    """解析字形及其所属字库：(字体, 字形|None)。
+
+    顺序：混排/主字库 → ctx.font → 兜底仿手写字库(ctx.fallback) → 骨架兜底(ctx.fallback2)。
+    度量必须用**字形所属**字库的 em——各库单位尺度差百倍，用主库 em 量兜底字
+    会让补出来的字忽大忽小。
+    """
     f = _pick_font(ctx, ch, hint)
     if f is not None and ch in f:
-        return f.glyph(ch)
+        return f, f.glyph(ch)
     if ch in ctx.font:
-        return ctx.font.glyph(ch)
-    if ctx.fallback is not None and ch in ctx.fallback:
-        return ctx.fallback.glyph(ch)
-    return None
+        return ctx.font, ctx.font.glyph(ch)
+    for fb in (getattr(ctx, "fallback", None), getattr(ctx, "fallback2", None)):
+        if fb is None:
+            continue
+        try:
+            if ch not in fb:
+                continue
+            g = fb.glyph(ch)
+        except Exception:
+            continue
+        st = getattr(ctx, "_fb_stats", None)
+        if st is not None:
+            st[id(fb)] = st.get(id(fb), 0) + 1
+        return fb, g
+    return f, None
+
+
+def _lookup(ctx: Ctx, ch: str, hint=None):
+    """兼容旧接口：只取字形（度量请用 _owner_with 拿所属字库）。"""
+    return _owner_with(ctx, ch, hint)[1]
 
 
 def char_advance_mm(ctx: Ctx, ch: str, size_mm: float, hint=None) -> float:
     ch = normalize_char(ch)
     if ch == " ":
         return size_mm * 0.35
-    f = _pick_font(ctx, ch, hint)
-    g = _lookup(ctx, ch, f)
+    f, g = _owner_with(ctx, ch, hint)
     if g is None:
         ctx.missing.append(ch)
         return size_mm * 0.9
-    return adv_units(g, ch, getattr(f, "em", EM_UNITS)) * (size_mm / getattr(f, "em", EM_UNITS))
+    em = getattr(f, "em", EM_UNITS)
+    return adv_units(g, ch, em) * (size_mm / em)
 
 
 def draw_char(ctx: Ctx, ch: str, x: float, baseline_y: float, size_mm: float, hint=None) -> float:
@@ -181,12 +204,11 @@ def draw_char(ctx: Ctx, ch: str, x: float, baseline_y: float, size_mm: float, hi
     import random
 
     ch = normalize_char(ch)
-    f = _pick_font(ctx, ch, hint)
+    f, g = _owner_with(ctx, ch, hint)
     s = size_mm / getattr(f, "em", EM_UNITS)
     adv = char_advance_mm(ctx, ch, size_mm, f)
     if ch == " ":
         return adv
-    g = _lookup(ctx, ch, f)
     if g is None:
         return adv
     # 字身居中：把 [min_x, max_x] 映射到 [x, x+宽]

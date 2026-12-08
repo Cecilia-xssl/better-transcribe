@@ -21,7 +21,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from layout import EM_UNITS, Stroke, _lookup, _pick_font, adv_units, expand_chars, normalize_char
+from layout import EM_UNITS, Stroke, _owner_with, adv_units, expand_chars, normalize_char
 
 
 @dataclass
@@ -79,8 +79,7 @@ def text_width(ctx, text: str, size_mm: float) -> float:
         if ch == " ":
             w += size_mm * 0.35
             continue
-        f = _pick_font(ctx, ch)
-        g = _lookup(ctx, ch, f)
+        f, g = _owner_with(ctx, ch)
         _em = getattr(f, "em", EM_UNITS)
         w += (adv_units(g, ch, _em) * (size_mm / _em)) if g else size_mm * 0.9
     return w
@@ -98,10 +97,10 @@ def render_text(ctx, text: str, x: float, baseline: float,
         if ch == " ":
             cx += size_mm * 0.35
             continue
-        f = _pick_font(ctx, ch)   # 混排逐字库（s 随该库 em）
-        g = _lookup(ctx, ch, f)
+        f, g = _owner_with(ctx, ch)   # 混排逐字库；缺字走兜底字库（s 随所属库 em）
         s = size_mm / getattr(f, 'em', EM_UNITS)
         if g is None:
+            ctx.missing.append(ch)   # 栏位缺字也计入（二级兜底据此触发）
             cx += size_mm * 0.9
             continue
         off = -g.min_x * s
