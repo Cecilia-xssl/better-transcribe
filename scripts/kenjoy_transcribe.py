@@ -246,7 +246,9 @@ def main() -> int:
             return 1
         reports = sorted(
             r for r in Path(args.report_dir).iterdir()
-            if r.suffix.lower() in {".docx", ".doc", ".pdf", ".xlsx", ".xlsm", ".xmind", ".musicxml", ".mxl", ".xml"} and r.is_file()
+            if r.suffix.lower() in {".docx", ".doc", ".pdf", ".xlsx", ".xlsm", ".xmind",
+                                    ".musicxml", ".mxl", ".xml", ".md", ".markdown", ".txt"}
+            and r.is_file()
         )
         skips = args.skip if args.skip is not None else [str(s) for s in (td.get("skip") or [])]
         skips = [s for s in skips if s]
@@ -393,7 +395,7 @@ def main() -> int:
                      {pn: fill_sheet(tpl, ctx_r, build_fields(pn), jitter=args.jitter, page_no=pn)
                       for pn in range(1, args.pages_per_report + 1)})
             r = layout_docx(rp, font, ctx_r, potrace_exe=None,
-                              max_pages=(min(args.pages_per_report, 3) if args.preview_fast else args.pages_per_report), boxes=boxes,
+                              max_pages=args.pages_per_report, boxes=boxes,
                             skip_first_para=True,
                             default_pt=float(td.get("body_pt", 11.0)))
             return heads, r

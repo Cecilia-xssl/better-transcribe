@@ -268,7 +268,7 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
     <div class="row">
       <button class="btn" onclick="$('_fileInput').click()">添加文件…</button>
       <button class="btn danger" onclick="clearQueue()">清空队列</button>
-      <input autocomplete="off" type="file" id="_fileInput" multiple accept=".docx,.doc,.pdf,.xlsx,.xlsm,.xmind" hidden onchange="onFilesPicked(event)">
+      <input autocomplete="off" type="file" id="_fileInput" multiple accept=".docx,.doc,.pdf,.xlsx,.xlsm,.xmind,.md,.markdown,.txt" hidden onchange="onFilesPicked(event)">
       <span class="hint">队列顺序 = 誊抄顺序，拖拽纸堆可调整</span>
     </div>
     <div class="stack-row" id="stacks"></div>
@@ -579,7 +579,8 @@ function onFilesPicked(ev){
 }
 function removeFromQueue(i, ev){
   if(ev){ ev.stopPropagation(); ev.preventDefault(); }
-  api('queue-remove', {index: i}).then(loadQueue);
+  const p = (queueData[i] || {}).path;
+  api('queue-remove', p ? {paths: [p]} : {index: i}).then(loadQueue);
 }
 async function clearQueue(){
   if(!queueData.length) return;
@@ -734,9 +735,10 @@ async function pileBatchDel(){
   const n = pileSel.size;
   if(!n) return;
   if(!(await uiConfirm('删除所选 ' + n + ' 个文件（从队列移除）？'))) return;
-  const idx = [...pileSel].sort((a, b) => b - a);
-  for(const i of idx){ await api('queue-remove', {index: i}); }
+  const paths = [...pileSel].map(i => (queueData[i] || {}).path).filter(Boolean);
+  await api('queue-remove', {paths});
   pileSel = new Set();
+  _pileSelPaths = null;
   await loadQueue();
   pileSync();
 }

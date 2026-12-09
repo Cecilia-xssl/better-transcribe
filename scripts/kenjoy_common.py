@@ -303,6 +303,16 @@ def ensure_docx(path: str | Path, out_dir: Path | None = None) -> Path:
         from sheetconv import xlsx_to_docx
         return xlsx_to_docx(src, dst)
 
+    if suffix in (".txt", ".md", ".markdown"):
+        out_dir = out_dir or (Path.home() / ".KenjoyDraw" / "mimo-outbox" / "docx-cache")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        dst = out_dir / (src.stem + ".converted.docx")
+        if dst.exists() and dst.stat().st_mtime >= src.stat().st_mtime:
+            return dst
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "headless"))
+        from textconv import text_to_docx
+        return text_to_docx(src, dst)
+
     if suffix != ".doc":
         return sanitize_docx(src)
 

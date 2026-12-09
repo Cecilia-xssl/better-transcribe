@@ -210,7 +210,9 @@ def _queue_fill_dir(directory: str, skips: list) -> int:
     """目录下 doc/docx/pdf（跳过后）按名序追加入队列（幂等）。返回新增数。"""
     try:
         files = sorted(p for p in Path(directory).iterdir()
-                       if p.suffix.lower() in (".docx", ".doc", ".pdf", ".musicxml", ".mxl", ".xml") and p.is_file())
+                       if p.suffix.lower() in (".docx", ".doc", ".pdf", ".musicxml", ".mxl", ".xml",
+                                               ".xlsx", ".xlsm", ".xmind", ".md", ".markdown", ".txt")
+                       and p.is_file())
     except Exception:
         return 0
     q = _queue_load()
@@ -554,7 +556,8 @@ class Handler(BaseHTTPRequestHandler):
                 n = 0
                 for f in fs:
                     name = Path(str(f.get("name") or "")).name  # 防路径穿越
-                    if not name.lower().endswith((".docx", ".doc", ".pdf", ".xlsx", ".xlsm", ".xmind", ".musicxml", ".mxl", ".xml")):
+                    if not name.lower().endswith((".docx", ".doc", ".pdf", ".xlsx", ".xlsm", ".xmind",
+                                                  ".musicxml", ".mxl", ".xml", ".md", ".markdown", ".txt")):
                         continue
                     (dest / name).write_bytes(base64.b64decode(f.get("data") or ""))
                     written.append(str(dest / name))
@@ -580,15 +583,22 @@ class Handler(BaseHTTPRequestHandler):
             _queue_save(q)
             self._json({"ok": True, "added": n, "count": len(q)})
         elif op == "queue-remove":
+            paths = {str(p) for p in (body.get("paths") or []) if p}
             try:
                 i = int(body.get("index", -1))
             except (TypeError, ValueError):
                 i = -1
             q = _queue_load()
-            if 0 <= i < len(q):
-                q.pop(i)
-                _queue_save(q)
-            self._json({"ok": True, "count": len(q)})
+            if paths:
+                nq = [x for x in q if x["path"] not in paths]
+            elif 0 <= i < len(q):
+                nq = q[:i] + q[i + 1:]
+            else:
+                nq = q
+            if len(nq) != len(q):
+                # 显式删除（单删/多选删）允许清空——非空写空保护只管拖动/重排竞态
+                _queue_save(nq, force=True)
+            self._json({"ok": True, "count": len(nq)})
         elif op == "queue-clear":
             _queue_save([], force=True)
             self._json({"ok": True, "count": 0})
