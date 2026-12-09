@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -59,6 +60,8 @@ class Ctx:
         self.strokes: list[Stroke] = []
         self.missing: list[str] = []
         self.jitter_pct: float = 0.0   # 0~10，逐字随机偏移/缩放/旋转
+        self.char_spacing_mm: float = 0.0
+        self.punctuation_spacing_mm: float = 0.0
         self._rng = None
         self.fallback = None  # 兜底仿手写字库（缺字自动取字形，GFont 或兼容对象）
         self.fallback2 = None  # 二级兜底（骨架笔顺库，可联网拉取）
@@ -107,16 +110,25 @@ def adv_units(glyph, ch: str, em: float = EM_UNITS) -> float:
     # 设计宽优先：floor 仅兜底零宽（曾把数字等窄字形撑到 0.55em→间距过大）
     if glyph.advance > 1.0:
         return glyph.advance * (1.10 if ch.isdigit() else 1.0)   # 数字微加宽（默认过紧）
-    return adv_floor_units(ch, em)
+    return adv_floor_units(ch, em) or em * 0.12
 
 
-def normalize_char(ch: str) -> str:
-    return _CHAR_MAP.get(ch, ch)
+def normalize_char(ch: str, ctx: Ctx | None = None) -> str:
+    replacement = _CHAR_MAP.get(ch)
+    if replacement is None:
+        return ch
+    if ctx is not None and (
+        ch in ctx.font
+        or any(weight and ch in font for font, weight in ctx.font_mix or ())
+        or any(font is not None and ch in font for font in (ctx.fallback, ctx.fallback2))
+    ):
+        return ch
+    return replacement
 
 
-def expand_chars(s: str) -> str:
+def expand_chars(s: str, ctx: Ctx | None = None) -> str:
     """文本级展开替换（支持一对多，如 ①→(1)），供排版前调用。"""
-    return "".join(_CHAR_MAP.get(c, c) for c in s)
+    return "".join(normalize_char(c, ctx) for c in s)
 
 
 def _pick_font(ctx: Ctx, ch: str, hint=None):
@@ -182,35 +194,50 @@ def _lookup(ctx: Ctx, ch: str, hint=None):
     return _owner_with(ctx, ch, hint)[1]
 
 
+def punctuation_bearing_mm(ctx: Ctx, ch: str) -> float:
+    if len(ch) != 1 or unicodedata.category(ch)[0] not in "PS":
+        return 0.0
+    # 小数点、时间冒号等符号在数字组合里留较短的间隔。
+    return ctx.punctuation_spacing_mm * (0.5 if ch in ".,:/-" else 1.0)
+
+
+def glyph_advance_mm(ctx: Ctx, ch: str, size_mm: float, font, glyph) -> float:
+    if ch.isspace():
+        return size_mm * {"\u3000": 1.0, "\t": 1.4}.get(ch, 0.35)
+    em = getattr(font, "em", EM_UNITS)
+    ink_width = adv_units(glyph, ch, em) * (size_mm / em) if glyph is not None else size_mm * 0.9
+    return ink_width + ctx.char_spacing_mm + 2 * punctuation_bearing_mm(ctx, ch)
+
+
 def char_advance_mm(ctx: Ctx, ch: str, size_mm: float, hint=None) -> float:
-    ch = normalize_char(ch)
-    if ch == " ":
-        return size_mm * 0.35
+    ch = normalize_char(ch, ctx)
+    if ch.isspace():
+        return glyph_advance_mm(ctx, ch, size_mm, None, None)
     f, g = _owner_with(ctx, ch, hint)
     if g is None:
         ctx.missing.append(ch)
-        return size_mm * 0.9
-    em = getattr(f, "em", EM_UNITS)
-    return adv_units(g, ch, em) * (size_mm / em)
+    return glyph_advance_mm(ctx, ch, size_mm, f, g)
 
 
 def draw_char(ctx: Ctx, ch: str, x: float, baseline_y: float, size_mm: float, hint=None) -> float:
+    """在基线位置画一个字，返回占用宽度 mm。"""
     st = getattr(ctx, "_mix_stats", None)
     if st is not None:
         k = "draw_hint" if hint is not None else "draw_nohint"
         st[k] = st.get(k, 0) + 1
-    """在基线位置画一个字，返回占用宽度 mm。"""
     import math
     import random
 
-    ch = normalize_char(ch)
+    ch = normalize_char(ch, ctx)
+    if ch.isspace():
+        return glyph_advance_mm(ctx, ch, size_mm, None, None)
     f, g = _owner_with(ctx, ch, hint)
-    s = size_mm / getattr(f, "em", EM_UNITS)
-    adv = char_advance_mm(ctx, ch, size_mm, f)
-    if ch == " ":
-        return adv
+    adv = glyph_advance_mm(ctx, ch, size_mm, f, g)
     if g is None:
+        ctx.missing.append(ch)
         return adv
+    s = size_mm / getattr(f, "em", EM_UNITS)
+    x += punctuation_bearing_mm(ctx, ch)
     # 字身居中：把 [min_x, max_x] 映射到 [x, x+宽]
     off = -g.min_x * s
     j = ctx.jitter_pct / 100.0
@@ -240,6 +267,8 @@ def draw_char(ctx: Ctx, ch: str, x: float, baseline_y: float, size_mm: float, hi
 # ---------- 文本换行 ----------
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]+[.,;:!?%]*|\s+|.", re.S)
+_LINE_OPENERS = frozenset("（〔【《〈「『〖“‘([{")
+_LINE_CLOSERS = frozenset("，。！？；：、）〕】》〉」』〗”’％‰…℃℉)]},.!?;:%")
 
 
 def _tokens(text: str) -> list[str]:
@@ -248,46 +277,9 @@ def _tokens(text: str) -> list[str]:
 
 def wrap_runs(runs: list[tuple[str, float]], width_mm: float, ctx: Ctx) -> list[list[tuple[str, float, float]]]:
     """runs: [(text, size_mm)] → 行列表，每行 [(ch, size_mm, x_offset)]。"""
-    lines: list[list[tuple[str, float, float]]] = []
-    cur: list[tuple[str, float, float]] = []
-    cur_w = 0.0
-    for text, size in runs:
-        for tok in _tokens(expand_chars(text)):
-            if tok == "\n":
-                lines.append(cur)
-                cur, cur_w = [], 0.0
-                continue
-            if tok == "\t":
-                tok = "    "
-            is_space = tok.isspace()
-            if is_space and not cur:
-                continue  # 行首空白丢弃
-            advs = [char_advance_mm(ctx, c, size) for c in tok]
-            tw = sum(advs)
-            if cur_w + tw > width_mm and cur:
-                # 词太长则逐字拆
-                if tw > width_mm and not is_space:
-                    for c, a in zip(tok, advs):
-                        if cur_w + a > width_mm and cur:
-                            lines.append(cur)
-                            cur, cur_w = [], 0.0
-                        cur.append((c, size, cur_w))
-                        cur_w += a
-                else:
-                    lines.append(cur)
-                    cur, cur_w = [], 0.0
-                    if is_space:
-                        continue
-                    for c, a in zip(tok, advs):
-                        cur.append((c, size, cur_w))
-                        cur_w += a
-            else:
-                for c, a in zip(tok, advs):
-                    cur.append((c, size, cur_w))
-                    cur_w += a
-    if cur:
-        lines.append(cur)
-    return lines
+    tokens = [("text", text, size) for text, size in runs]
+    return [[(c, sz, off) for _, c, sz, off, _ in ln["items"]]
+            for ln in _flow_lines(ctx, tokens, width_mm, 1.3)]
 
 
 # ---------- 流式 token（文本/图片/形状/公式混排） ----------
@@ -613,26 +605,56 @@ def _para_tokens(ctx: Ctx, para: Paragraph, default_pt: float, max_w=None):
     return flow, anchors
 
 
-def _flow_lines(ctx: Ctx, tokens, width_mm: float, lf: float):
+def _flow_lines(ctx: Ctx, tokens, width_mm: float, lf: float,
+                first_width_mm: float | None = None):
     """混排流 → 行列表：{items,width,ascent,advance}；item=('c',c,size,off)|('atom',atom,off)"""
     lines: list[dict] = []
     items: list = []
     cur_w = 0.0
+    line_width = width_mm if first_width_mm is None else first_width_mm
+    keep_leading_space = True
 
-    def flush():
-        nonlocal items, cur_w
+    def flush(explicit=False):
+        nonlocal items, cur_w, line_width, keep_leading_space
         lines.append({"items": items, "width": cur_w})
         items, cur_w = [], 0.0
+        line_width = width_mm
+        keep_leading_space = explicit
 
     def put_char(c, size, adv, font=None):
         nonlocal cur_w
         items.append(("c", c, size, cur_w, font))
         cur_w += adv
 
+    def wrap_before(ch, advance):
+        nonlocal items, cur_w
+        split = len(items)
+        if ch in _LINE_CLOSERS:
+            split -= 1
+            while split > 0 and items[split][0] == "c":
+                trailing = items[split][1]
+                if trailing not in _LINE_CLOSERS and not trailing.isspace():
+                    break
+                split -= 1
+        else:
+            while split > 0 and items[split - 1][0] == "c" and items[split - 1][1] in _LINE_OPENERS:
+                split -= 1
+        if 0 < split < len(items):
+            start = items[split][3]
+            carry_width = cur_w - start
+            if carry_width + advance <= width_mm:
+                carry = [(kind, value, size, x - start, *rest)
+                         for kind, value, size, x, *rest in items[split:]]
+                items, cur_w = items[:split], start
+                flush()
+                items, cur_w = carry, carry_width
+                return
+        flush()
+
     for tok in tokens:
         if tok[0] == "atom":
             a, aw = tok[1], tok[1]["w"]
-            if cur_w + aw > width_mm and items:
+            if cur_w + aw > line_width and items:
                 flush()
             items.append(("atom", a, None, cur_w))
             cur_w += aw
@@ -640,31 +662,26 @@ def _flow_lines(ctx: Ctx, tokens, width_mm: float, lf: float):
         _, text, size = tok
         for seg_i, seg in enumerate(text.split("\n")):
             if seg_i:
-                flush()
-            for t in _tokens(expand_chars(seg)):
-                if t == "\t":
-                    t = "    "
+                flush(explicit=True)
+            for t in _tokens(expand_chars(seg, ctx)):
                 is_space = t.isspace()
-                if is_space and not items:
+                if is_space and not items and not keep_leading_space:
                     continue
                 _fonts = [_pick_font(ctx, c) for c in t]
                 advs = [char_advance_mm(ctx, c, size, f) for c, f in zip(t, _fonts)]
                 tw = sum(advs)
-                if cur_w + tw > width_mm and items:
-                    if tw > width_mm and not is_space:
-                        for c, a, f in zip(t, advs, _fonts):
-                            if cur_w + a > width_mm and items:
-                                flush()
-                            put_char(c, size, a, f)
-                    else:
+                if cur_w + tw > line_width and items and (is_space or tw <= width_mm):
+                    if is_space:
                         flush()
+                        continue
+                    wrap_before(t[0], advs[0])
+                for c, a, f in zip(t, advs, _fonts):
+                    if cur_w + a > line_width and items:
                         if is_space:
-                            continue
-                        for c, a, f in zip(t, advs, _fonts):
-                            put_char(c, size, a, f)
-                else:
-                    for c, a, f in zip(t, advs, _fonts):
-                        put_char(c, size, a, f)
+                            flush()
+                            break
+                        wrap_before(c, a)
+                    put_char(c, size, a, f)
     if items:
         flush()
 
@@ -734,6 +751,65 @@ def _run_size_mm(run, default_pt: float = 12.0) -> float:
     return pt * PT2MM
 
 
+def _paragraph_geometry(para: Paragraph, size_mm: float):
+    """解析正文、段落样式及文档默认值中的缩进和对齐。"""
+    properties = [para._p.pPr]
+    style = para.style
+    seen = set()
+    while style is not None and style.style_id not in seen:
+        seen.add(style.style_id)
+        properties.append(style.element.find(qn("w:pPr")))
+        style = style.base_style
+    defaults = para.part.package.main_document_part.styles.element.find(
+        f"{qn('w:docDefaults')}/{qn('w:pPrDefault')}/{qn('w:pPr')}"
+    )
+    properties.append(defaults)
+    properties = [p for p in properties if p is not None]
+
+    def indent_value(element, names):
+        for name in names:
+            val = element.get(qn(f"w:{name}"))
+            if val is not None:
+                try:
+                    return float(val) * (size_mm / 100 if name.endswith("Chars") else PT2MM / 20)
+                except ValueError:
+                    continue
+        return None
+
+    left = right = first = align = None
+    for pp in properties:
+        if align is None and pp.jc is not None:
+            align = pp.jc.val
+        ind = pp.find(qn("w:ind"))
+        if ind is None:
+            continue
+        if left is None:
+            left = indent_value(ind, ("startChars", "leftChars", "start", "left"))
+        if right is None:
+            right = indent_value(ind, ("endChars", "rightChars", "end", "right"))
+        if first is None:
+            hanging = indent_value(ind, ("hangingChars", "hanging"))
+            first = -hanging if hanging is not None else indent_value(ind, ("firstLineChars", "firstLine"))
+    return left or 0.0, right or 0.0, first or 0.0, align
+
+
+def _paragraph_lines(ctx: Ctx, para: Paragraph, flow, box_w: float,
+                     default_pt: float, line_factor: float):
+    size = next((tok[2] for tok in flow if tok[0] == "text" and tok[1].strip()), default_pt * PT2MM)
+    left, right, first, align = _paragraph_geometry(para, size)
+    width = box_w - left - right
+    lines = _flow_lines(ctx, flow, max(width, 1.0), line_factor, max(width - first, 1.0))
+    for index, line in enumerate(lines):
+        inset = first if index == 0 else 0.0
+        slack = max(0.0, width - inset - line["width"])
+        if align == WD_ALIGN_PARAGRAPH.CENTER:
+            inset += slack / 2
+        elif align == WD_ALIGN_PARAGRAPH.RIGHT:
+            inset += slack
+        line["left"] = left + inset
+    return lines
+
+
 def estimate_para_height(ctx: Ctx, para: Paragraph, box_w: float,
                          default_pt: float = 12.0, line_factor: float = 1.6) -> float:
     """预估段落高度（用于整段翻页，防段落跨页被裁）。"""
@@ -744,12 +820,10 @@ def estimate_para_height(ctx: Ctx, para: Paragraph, box_w: float,
         lf = pf.line_spacing if isinstance(pf.line_spacing, float) else 1.6
     else:
         lf = line_factor
-    indent_l = (pf.left_indent.mm if pf.left_indent else 0.0)
-    indent_f = (pf.first_line_indent.mm if pf.first_line_indent else 0.0)
     flow, _ = _para_tokens(ctx, para, default_pt, box_w)
     if not flow:
         return default_pt * PT2MM * lf + sb + sa
-    lines = _flow_lines(ctx, flow, max(box_w - indent_l - indent_f, 10.0), lf)
+    lines = _paragraph_lines(ctx, para, flow, box_w, default_pt, lf)
     return sb + sa + sum(ln["advance"] for ln in lines if ln["items"])
 
 
@@ -757,9 +831,6 @@ def layout_paragraph(ctx: Ctx, para: Paragraph, y: float, box_l: float, box_w: f
                      default_pt: float = 12.0, line_factor: float = 1.6) -> float:
     """排一个段落，返回 y 光标（mm）。文本/图片/形状/公式混排；锚定浮动按绝对坐标画。"""
     pf = para.paragraph_format
-    align = para.alignment  # None=继承(左)
-    indent_l = (pf.left_indent.mm if pf.left_indent else 0.0)
-    indent_f = (pf.first_line_indent.mm if pf.first_line_indent else 0.0)
     space_before = (pf.space_before.pt * PT2MM if pf.space_before else 0.0)
     space_after = (pf.space_after.pt * PT2MM if pf.space_after else 0.0)
     if pf.line_spacing is not None:
@@ -771,25 +842,13 @@ def layout_paragraph(ctx: Ctx, para: Paragraph, y: float, box_l: float, box_w: f
     for _, a in anchors:
         _draw_atom(ctx, a, a.get("x", box_l), a.get("y", y) + a.get("ascent", a["h"]))
     if not flow:
-        return y + default_pt * PT2MM * lf
+        return y + default_pt * PT2MM * lf + space_before + space_after
 
     y += space_before
-    text_w = box_w - indent_l - indent_f
-    lines = _flow_lines(ctx, flow, max(text_w, 10.0), lf)
-    for li, ln in enumerate(lines):
+    for ln in _paragraph_lines(ctx, para, flow, box_w, default_pt, lf):
         if not ln["items"]:
             continue
-        line_w = ln["width"]
-        # 对齐
-        avail = box_w - indent_l
-        if align == WD_ALIGN_PARAGRAPH.CENTER:
-            x0 = box_l + indent_l + max(0.0, (avail - line_w) / 2)
-        elif align == WD_ALIGN_PARAGRAPH.RIGHT:
-            x0 = box_l + indent_l + max(0.0, avail - line_w)
-        else:
-            x0 = box_l + indent_l
-        if li == 0:
-            x0 += indent_f
+        x0 = box_l + ln["left"]
         baseline = y + ln["ascent"]
         for it in ln["items"]:
             if it[0] == "c":
@@ -830,12 +889,13 @@ def layout_table(ctx: Ctx, tbl: Table, y: float, box_l: float, box_w: float,
         for row in rows:
             cell = row.cells[ci]
             for pp in cell.paragraphs:
+                runs = [r for r in pp.runs if r.text]
+                left, right, first, _ = _paragraph_geometry(pp, csz(runs[0]) if runs else min_sz)
                 w_line = 0.0
-                for r in pp.runs:
-                    if r.text:
-                        sz = csz(r)
-                        w_line += sum(char_advance_mm(ctx, c, sz) for c in expand_chars(r.text))
-                w_need = max(w_need, w_line + 2 * pad)
+                for r in runs:
+                    sz = csz(r)
+                    w_line += sum(char_advance_mm(ctx, c, sz) for c in expand_chars(r.text, ctx))
+                w_need = max(w_need, w_line + left + right + max(0.0, first) + 2 * pad)
         need.append(w_need)
     tot = sum(need) or 1.0
     if tot < box_w:
@@ -847,23 +907,23 @@ def layout_table(ctx: Ctx, tbl: Table, y: float, box_l: float, box_w: float,
         col_ws = [max(c, min(n, floor)) for c, n in zip(col_ws, need)]
 
     # 先量全部行（行高 + 各格折行）
-    row_data: list[tuple[float, list[list[list[tuple[str, float, float]]]]]] = []
+    row_data: list[tuple[float, list[list[dict]]]] = []
     for row in rows:
-        cell_lines: list[list[list[tuple[str, float, float]]]] = []
+        cell_lines: list[list[dict]] = []
         row_h = default_pt * PT2MM * 1.6 + 2 * pad
         for ci in range(n_cols):
             cell = row.cells[ci]
-            all_lines: list[list[tuple[str, float, float]]] = []
+            all_lines: list[dict] = []
             for p in cell.paragraphs:
-                runs = [(r.text, csz(r)) for r in p.runs if r.text]
-                if not runs:
+                flow = [("text", r.text, csz(r)) for r in p.runs if r.text]
+                if not flow:
                     continue
                 # 换行宽度=格子实际内宽（+0.05 余量吸收浮点误差，防恰好等宽被折行；
                 # 不许大于内宽，否则文字压线）
-                lines = wrap_runs(runs, max(col_ws[ci] - 2 * pad, 1.0) + 0.05, ctx)
-                all_lines.extend(lines)
+                width = max(col_ws[ci] - 2 * pad, 1.0) + 0.05
+                all_lines.extend(_paragraph_lines(ctx, p, flow, width, default_pt, 1.3))
             cell_lines.append(all_lines)
-            h = sum(max((sz for _, sz, _ in ln), default=default_pt * PT2MM) * 1.3 for ln in all_lines) + 2 * pad
+            h = sum(ln["advance"] for ln in all_lines) + 2 * pad
             row_h = max(row_h, h)
         row_data.append((row_h, cell_lines))
 
@@ -886,13 +946,10 @@ def layout_table(ctx: Ctx, tbl: Table, y: float, box_l: float, box_w: float,
         for ci in range(n_cols):
             ty = yy + pad
             for ln in cell_lines[ci]:
-                if not ln:
-                    continue
-                max_size = max(sz for _, sz, _ in ln)
-                baseline = ty + EM_TOP * (max_size / EM_UNITS)
-                for c, sz, off in ln:
-                    draw_char(ctx, c, x + pad + off, baseline, sz)
-                ty += max_size * 1.3
+                baseline = ty + ln["ascent"]
+                for _, c, sz, off, font in ln["items"]:
+                    draw_char(ctx, c, x + pad + ln["left"] + off, baseline, sz, font)
+                ty += ln["advance"]
             x += col_ws[ci]
         yy += row_h
     return ys[-1]
@@ -924,8 +981,8 @@ def _hf_text(doc) -> tuple[str, str]:
 
 
 def _draw_centered(ctx: Ctx, text: str, cx: float, baseline: float, size: float) -> None:
-    text = expand_chars(text)
-    w = sum(char_advance_mm(ctx, normalize_char(c), size) for c in text)
+    text = expand_chars(text, ctx)
+    w = sum(char_advance_mm(ctx, c, size) for c in text)
     x = cx - w / 2.0
     for c in text:
         x += draw_char(ctx, c, x, baseline, size)

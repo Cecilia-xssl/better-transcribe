@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import subprocess
 import sys
@@ -40,7 +41,7 @@ _PAGE_IMG = re.compile(r"^f\d+p\d+\.png$")
 # ---------- 任务控制 ----------
 
 def _spawn(args: list[str], allow_parallel: bool = False, script: Path | None = None) -> bool:
-    creationflags = 0x00000010  # CREATE_NEW_CONSOLE
+    creationflags = subprocess.CREATE_NEW_CONSOLE if os.name == "nt" else 0
     script = script or SCRIPT
     with _job_lock:
         if allow_parallel:
@@ -115,6 +116,10 @@ def _save_template(td: dict) -> None:
 def _valid_template(td: dict) -> str | None:
     try:
         float(td["paper_w"]), float(td["paper_h"])
+        if not 0 <= float(td.get("char_spacing_mm", 0)) <= 2:
+            return "字距须在 0 到 2 mm 内"
+        if not 0 <= float(td.get("punctuation_spacing_mm", 0)) <= 2:
+            return "标点留白须在 0 到 2 mm 内"
         b = td.get("body") or {}
         for k in ("x", "y", "w", "h"):
             if b:
@@ -484,6 +489,10 @@ class Handler(BaseHTTPRequestHandler):
                     args = _kept
             # 实时模板：表单当前值写 template-live，预览/运行所见即所得
             if isinstance(body.get("tpl"), dict):
+                err = _valid_template(body["tpl"])
+                if err:
+                    self._json({"ok": False, "err": err})
+                    return
                 try:
                     tmp = OUTBOX / "template-live.json"
                     tmp.parent.mkdir(parents=True, exist_ok=True)
@@ -886,8 +895,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    import os
-
     print(f"写字机誊抄控制台：http://{HOST}:{PORT}   （Ctrl+C 或关闭窗口=退出服务）")
     if os.environ.get("KENJOY_OPEN_BROWSER") == "1":
         import webbrowser

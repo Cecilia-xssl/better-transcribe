@@ -21,7 +21,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from layout import EM_UNITS, Stroke, _owner_with, adv_units, expand_chars, normalize_char
+from layout import EM_UNITS, Stroke, _owner_with, expand_chars, glyph_advance_mm, punctuation_bearing_mm
 
 
 @dataclass
@@ -74,14 +74,9 @@ class PaperTemplate:
 
 def text_width(ctx, text: str, size_mm: float) -> float:
     w = 0.0
-    for ch in expand_chars(text):
-        ch = normalize_char(ch)
-        if ch == " ":
-            w += size_mm * 0.35
-            continue
-        f, g = _owner_with(ctx, ch)
-        _em = getattr(f, "em", EM_UNITS)
-        w += (adv_units(g, ch, _em) * (size_mm / _em)) if g else size_mm * 0.9
+    for ch in expand_chars(text, ctx):
+        f, g = (None, None) if ch.isspace() else _owner_with(ctx, ch)
+        w += glyph_advance_mm(ctx, ch, size_mm, f, g)
     return w
 
 
@@ -92,16 +87,16 @@ def render_text(ctx, text: str, x: float, baseline: float,
     # s 逐字计算（见下）
     strokes: list[Stroke] = []
     cx = x
-    for ch in expand_chars(text):
-        ch = normalize_char(ch)
-        if ch == " ":
-            cx += size_mm * 0.35
+    for ch in expand_chars(text, ctx):
+        if ch.isspace():
+            cx += glyph_advance_mm(ctx, ch, size_mm, None, None)
             continue
         f, g = _owner_with(ctx, ch)   # 混排逐字库；缺字走兜底字库（s 随所属库 em）
+        advance = glyph_advance_mm(ctx, ch, size_mm, f, g)
         s = size_mm / getattr(f, 'em', EM_UNITS)
         if g is None:
             ctx.missing.append(ch)   # 栏位缺字也计入（二级兜底据此触发）
-            cx += size_mm * 0.9
+            cx += advance
             continue
         off = -g.min_x * s
         if jitter > 0:
@@ -113,15 +108,16 @@ def render_text(ctx, text: str, x: float, baseline: float,
         else:
             dx = dy = rot = 0.0
         cos_a, sin_a = math.cos(rot), math.sin(rot)
+        ink_x = cx + punctuation_bearing_mm(ctx, ch)
         for st in g.strokes:
             pts = []
             for px, py in st:
                 ux = off + px * s
                 uy = py * s
-                pts.append((cx + ux * cos_a - uy * sin_a + dx,
+                pts.append((ink_x + ux * cos_a - uy * sin_a + dx,
                             baseline + ux * sin_a + uy * cos_a + dy))
             strokes.append(Stroke(pts))
-        cx += adv_units(g, ch, getattr(f, 'em', EM_UNITS)) * s
+        cx += advance
     return strokes
 
 
@@ -161,10 +157,13 @@ def fill_sheet(tpl: PaperTemplate, ctx, fields: dict[str, str],
         if not slot.enabled or not pages_match(slot.pages, page_no):
             continue
         w = text_width(ctx, text, slot.size)
-        size = slot.size
+        strokes = render_text(ctx, text, slot.x, slot.y, slot.size, jitter, rng)
         if w > slot.max_w and w > 0:
-            size = slot.size * slot.max_w / w
-        out.extend(render_text(ctx, text, slot.x, slot.y, size, jitter, rng))
+            scale = slot.max_w / w
+            for stroke in strokes:
+                stroke.points = [(slot.x + (x - slot.x) * scale, slot.y + (y - slot.y) * scale)
+                                 for x, y in stroke.points]
+        out.extend(strokes)
     return out
 
 

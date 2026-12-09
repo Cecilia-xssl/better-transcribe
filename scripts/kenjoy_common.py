@@ -56,6 +56,8 @@ def profile_dir(cfg: dict | None = None) -> Path:
 
 def outbox_root(cfg: dict | None = None) -> Path:
     cfg = cfg or load_config()
+    if cfg["outbox_dir"] == DEFAULT_CONFIG["outbox_dir"]:
+        return kenjoy_data_dir() / "mimo-outbox"
     return expand(cfg["outbox_dir"])
 
 

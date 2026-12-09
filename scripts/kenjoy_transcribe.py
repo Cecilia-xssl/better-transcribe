@@ -185,7 +185,7 @@ def main() -> int:
     body_box = td["body"]
     boxes = [(float(body_box["x"]), float(body_box["y"]), float(body_box["w"]), float(body_box["h"]))] * args.pages_per_report
 
-    font_name = args.font or cfg.get("default_font") or ""
+    font_name = args.font or str(td.get("font") or "") or cfg.get("default_font") or ""
     font_path = kc.find_font(font_name, cfg)
     if not font_path:
         tried = "；".join(str(d) for d in kc.font_search_dirs(cfg)) or "(无字库目录)"
@@ -267,6 +267,8 @@ def main() -> int:
         c = Ctx(font, page_w=tpl.paper_w, page_h=tpl.paper_h,
                 margin_l=0, margin_r=0, margin_t=0, margin_b=0)
         c.jitter_pct = args.jitter
+        c.char_spacing_mm = float(td.get("char_spacing_mm", 0.55))
+        c.punctuation_spacing_mm = float(td.get("punctuation_spacing_mm", 0.35))
         c.draw_charts = bool(td.get("draw_charts", True))
         c.draw_images = bool(td.get("draw_images", True))
         c.font_mix = fmix   # 显式传参（闭包读全局 font 曾致混排失效）
@@ -395,8 +397,8 @@ def main() -> int:
                      {pn: fill_sheet(tpl, ctx_r, build_fields(pn), jitter=args.jitter, page_no=pn)
                       for pn in range(1, args.pages_per_report + 1)})
             r = layout_docx(rp, font, ctx_r, potrace_exe=None,
-                              max_pages=args.pages_per_report, boxes=boxes,
-                            skip_first_para=True,
+                            max_pages=args.pages_per_report, boxes=boxes,
+                            skip_first_para=not copy_mode,
                             default_pt=float(td.get("body_pt", 11.0)))
             return heads, r
 

@@ -21,6 +21,8 @@
     }
   ],
   "body_pt": 11,
+  "char_spacing_mm": 0.55,
+  "punctuation_spacing_mm": 0.35,
   "tilt_x": 0.75,
   "tilt_y": 0.25,
   "park_x": 210,
