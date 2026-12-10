@@ -169,8 +169,9 @@ def _task_args(body: dict) -> list[str]:
         for item in q:
             args += ["--file", str(item["path"])]
         tlist = ",".join(str(x.get("tpl") or "") for x in q)
-        if any(str(x.get("tpl") or "") for x in q):
-            args += ["--tpl-list", tlist]
+        # 清单必须与 --file 同序对齐；全为照抄（空串）也要传，
+        # 否则 transcribe 回落到「默认」模板，照抄批量变模板批量
+        args += ["--tpl-list", tlist]
         return args
     d = (body.get("dir") or DEFAULT_DIR).strip()
     args = ["--report-dir", d]
@@ -454,39 +455,27 @@ class Handler(BaseHTTPRequestHandler):
 
         if op in ("start", "resume", "preview"):
             args = _task_args(body)
-            if op == "preview" and isinstance(body.get("only_idx"), list):
-                # 增量预览：只重排指定文件（其余保留旧图）
-                _q = _queue_load()
-                _only = set()
-                for k in body["only_idx"]:
-                    try:
-                        _only.add(str(_q[int(k)]["path"]))
-                    except Exception:
-                        pass
-                if _only:
-                    _kept = []
-                    for a, b2 in zip(args, args[1:]):
-                        if a == "--file" and b2 not in _only:
-                            continue
-                        if a == "--file" and b2 in _only:
-                            _kept += [a, b2]
-                        elif a != "--file":
-                            _kept.append(b2 if False else a)
-                    # 简化重建
-                    _kept = []
-                    skip_next = False
-                    for k2, a in enumerate(args):
-                        if skip_next:
-                            skip_next = False
-                            continue
-                        if a == "--file":
-                            nxt = args[k2 + 1] if k2 + 1 < len(args) else ""
-                            if nxt in _only:
-                                _kept += ["--file", nxt]
-                            skip_next = True
-                        else:
-                            _kept.append(a)
-                    args = _kept
+            if op == "preview":
+                # 预览固定写到 outbox/preview：增量重排只覆盖选中文件，其余页图留在原处
+                _prev_out = ["--out", str(OUTBOX / "preview")]
+                if isinstance(body.get("only_idx"), list):
+                    # 增量预览：只重排指定文件（其余保留旧图，manifest 合并）
+                    _q = _queue_load()
+                    _picks = sorted({int(k) for k in body["only_idx"]
+                                     if isinstance(k, (int, float, str)) and str(k).lstrip("-").isdigit()
+                                     and 0 <= int(k) < len(_q)})
+                    if not _picks:
+                        self._json({"ok": False, "err": "增量预览索引无效"})
+                        return
+                    args = []
+                    for i0 in _picks:
+                        args += ["--file", str(_q[i0]["path"])]
+                    _tl = [str(_q[i0].get("tpl") or "") for i0 in _picks]
+                    # 与 --file 同序对齐；全为空串=逐份照抄，也必须传，否则回落默认模板
+                    args += ["--tpl-list", ",".join(_tl)]
+                    args += ["--file-idx", ",".join(str(i0 + 1) for i0 in _picks)]
+                    args += ["--merge-manifest"]
+                args += _prev_out
             # 实时模板：表单当前值写 template-live，预览/运行所见即所得
             if isinstance(body.get("tpl"), dict):
                 err = _valid_template(body["tpl"])

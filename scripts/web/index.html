@@ -783,13 +783,14 @@ async function pileMenuDel(){
 }
 async function pileApplyTpl(name){
   $('ctxmenu').hidden = true;
-  for(const i of pileSel){
+  const idxs = [...pileSel];          // 先固化选中集（异步期间可能变化）
+  for(const i of idxs){
     await api('queue-set-tpl', {index: i, tpl: name});
     if(queueData[i]) queueData[i].tpl = name;
   }
   renderStacks();
   pileSync();
-  autoPreview(false);
+  autoPreview(false, idxs);           // 选中的每份都重排预览（原来只刷起点那份）
 }
 function pileClick(i){
   if(dragMoved || suppressClick){ dragMoved = false; suppressClick = false; return; }
@@ -820,16 +821,17 @@ async function runOp(op){
   refresh();
 }
 let previewTimer = null;
-async function autoPreview(full){
+async function autoPreview(full, onlyIdx){
   // 队列变化后自动生成预览（合并短时间内的连续导入）
-  // full=手动全量；否则只重排起点文件（模板改动不必全队列重跑）
+  // full=手动全量；否则只重排指定文件（默认=起点文件）
   clearTimeout(previewTimer);
   previewTimer = setTimeout(async () => {
     $('importNote').innerHTML = '<span class="spin"></span>正在生成预览…';
     const body = taskBody();
     if(!full){
-      const s = startState();
-      body.only_idx = [Math.max(0, s.rep - 1)];
+      const idxs = (Array.isArray(onlyIdx) && onlyIdx.length) ? onlyIdx
+                 : [Math.max(0, startState().rep - 1)];
+      body.only_idx = idxs;
     }
     const j = await api('preview', body);
     if(!j.ok) $('importNote').textContent = '预览失败: ' + (j.err || '');

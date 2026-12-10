@@ -245,30 +245,64 @@ def _find_soffice() -> Path | None:
 
 
 def sanitize_docx(path: Path) -> Path:
-    """剔除 docx zip 里的非法成员名（如 'NULL'）——python-docx 读到即 KeyError 崩。"""
+    """剔除 docx 里的坏 zip 条目与悬挂关系（如 Target="../NULL"）。
+
+    python-docx 打开时按关系表走部件，指向不存在部件的 rel 会 KeyError 崩掉
+    （"There is no item named 'NULL' in the archive"）——早期实现只在发现坏条目时
+    才清 rels，纯悬挂目标（zip 里根本没这个名字）就漏过去了。
+    """
+    import posixpath
+    import re as _re
     import zipfile as _zf
+    from xml.etree import ElementTree as _ET
+
+    _RELS_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
     try:
         with _zf.ZipFile(path) as z:
-            bad = [n for n in z.namelist() if not n or n.upper() == "NULL" or ".." in n]
-            if not bad:
-                return path
-            data = {n: z.read(n) for n in z.namelist() if n not in bad}
+            data = {n: z.read(n) for n in z.namelist()}
     except Exception:
         return path
-    # rels 里指向坏条目的关系也剔除（否则 walk 到缺失部件再崩）
-    import re as _re
+    changed = False
+
+    # ① 非法 zip 条目名（空 / NULL / 含 ..）
+    bad = [n for n in data if not n or n.upper() == "NULL" or ".." in n]
+    for n in bad:
+        data.pop(n, None)
+        changed = True
+
+    # ② 悬挂关系：Target 解析后不在包内 → 删掉该 Relationship
+    _ET.register_namespace("", _RELS_NS)
     for n in list(data):
-        if n.endswith(".rels"):
-            xml = data[n].decode("utf-8", errors="ignore")
-            xml2 = _re.sub(r'<Relationship[^>]*(?:Target|TargetMode)="[^"]*NULL[^"]*"[^>]*/>', "", xml, flags=_re.I)
-            if xml2 != xml:
-                data[n] = xml2.encode("utf-8")
+        if not (n.endswith(".rels") and n in data):
+            continue
+        owner = posixpath.dirname(posixpath.dirname(n))   # word/_rels/document.xml.rels → word
+        try:
+            root = _ET.fromstring(data[n])
+        except Exception:
+            continue
+        removed = 0
+        for rel in list(root):
+            if (rel.get("TargetMode") or "").lower() == "external":
+                continue
+            tgt = (rel.get("Target") or "").strip()
+            if not tgt:
+                continue
+            part = tgt.lstrip("/") if tgt.startswith("/") else posixpath.normpath(posixpath.join(owner, tgt))
+            if part not in data:
+                root.remove(rel)
+                removed += 1
+        if removed:
+            data[n] = _ET.tostring(root, encoding="UTF-8", xml_declaration=True)
+            changed = True
+
+    if not changed:
+        return path
     tmp = path.with_suffix(path.suffix + ".clean")
     with _zf.ZipFile(tmp, "w", _zf.ZIP_DEFLATED) as z:
         for n, blob in data.items():
             z.writestr(n, blob)
     tmp.replace(path)
-    print(f"  [sanitize] 剔除坏 zip 条目 {len(bad)} 个：{path.name}")
+    print(f"  [sanitize] 清理坏条目 {len(bad)} 个 / 悬挂关系：{path.name}")
     return path
 
 

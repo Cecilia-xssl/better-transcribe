@@ -121,6 +121,10 @@ def main() -> int:
     ap.add_argument("--font")
     ap.add_argument("--jitter", type=float, default=3.0)
     ap.add_argument("--pages-per-report", type=int, default=6)
+    ap.add_argument("--file-idx", dest="file_idx", default=None,
+                    help="队列序号（1 起，逗号分隔，与 --file 顺序对应）：增量预览按真实队列位置命名页图")
+    ap.add_argument("--merge-manifest", dest="merge_manifest", action="store_true",
+                    help="增量预览：保留本次未重排文件的旧页图记录")
     ap.add_argument("--feed", type=float, default=None, help="画线速度 mm/min（默认取模板）")
     ap.add_argument("--z-on", type=float, dest="z_on", default=None, help="落笔 Z mm（默认取模板）")
     ap.add_argument("--z-off", type=float, dest="z_off", default=None, help="抬笔 Z mm（默认取模板）")
@@ -259,6 +263,18 @@ def main() -> int:
         print("没有可誊抄的报告。", file=sys.stderr)
         return 1
 
+    # 队列序号（增量预览只跑子集时，页图/清单仍按真实队列位置编号，避免覆盖别的文件）
+    _idx_of = list(range(1, len(reports) + 1))
+    if args.file_idx:
+        try:
+            _given = [int(x) for x in str(args.file_idx).replace(" ", "").split(",") if x != ""]
+        except ValueError:
+            _given = []
+        if len(_given) == len(reports):
+            _idx_of = _given
+        else:
+            print(f"--file-idx 与文件数不符（{len(_given)}≠{len(reports)}），改按顺序编号", file=sys.stderr)
+
     outdir = Path(args.out) if args.out else kc.new_outbox(cfg)
     outdir.mkdir(parents=True, exist_ok=True)
 
@@ -280,6 +296,7 @@ def main() -> int:
     page_labels = []  # 每页的人类标签（换纸提示）
     page_meta = []    # 每页 (报告序号, 报告内页号)，手动定位用
     report_page_lists = []  # 每份报告的完整页列表（未裁剪），用于逐页预览
+    rendered = []           # [(队列序号, 报告路径, 页列表)]——跳过的文件不占位，序号不漂移
     print(f"共 {len(reports)} 份报告，默认字库 {font_path.name}（各文件可按模板覆盖），抖动 {args.jitter}\n")
     for ri, rp0 in enumerate(reports, 1):
         # 逐文件模板：空=照抄（无栏位表头，内容铺满纸面）
@@ -364,14 +381,17 @@ def main() -> int:
             sc = list(ctx_r.strokes)
             th = musicxml.estimate_score_h(score, bw)
             n_pg = max(1, int(_math.ceil(th / max(bh, 1.0))))
+            _score_pages: list = []
             for pi in range(n_pg):
                 lo, hi = by + pi * bh, by + (pi + 1) * bh
                 hd = [] if copy_mode else fill_sheet(tpl, make_ctx(getattr(font, 'font_mix', None)), build_fields(pi + 1), jitter=args.jitter, page_no=pi + 1)
                 pg = hd + [s for s in sc if s.points and lo <= s.points[0][1] < hi]
-                report_page_lists.append([pg])
+                _score_pages.append(pg)
                 batch_pages.append(pg)
                 page_labels.append(f"{ri}/{len(reports)} {rp0.stem[:18]} 第{pi + 1}页")
                 page_meta.append((ri, pi + 1))
+            report_page_lists.append(_score_pages)
+            rendered.append((_idx_of[ri - 1], rp0, _score_pages))
             print(f"  {ri}. {rp0.stem} → {n_pg} 页（乐谱），笔画 {len(sc)}")
             continue
 
@@ -385,6 +405,7 @@ def main() -> int:
             mindmap.draw_tree(ctx_r, tree, bx, by, bw, bh)
             page = hd + list(ctx_r.strokes)
             report_page_lists.append([page])
+            rendered.append((_idx_of[ri - 1], rp0, [page]))
             batch_pages.append(page)
             page_labels.append(f"{ri}/{len(reports)} {rp0.stem[:18]} 第1页")
             page_meta.append((ri, 1))
@@ -441,6 +462,7 @@ def main() -> int:
         for pi in range(len(pages)):
             pages[pi] = (heads.get(pi + 1) or []) + pages[pi]
         report_page_lists.append(list(pages))
+        rendered.append((_idx_of[ri - 1], rp0, list(pages)))
         for pi, p in enumerate(pages):
             batch_pages.append(p)
             page_labels.append(f"{ri}/{len(reports)} {rp.stem[:18]} 第{pi + 1}页")
@@ -455,10 +477,17 @@ def main() -> int:
     pages_dir = outdir / "pages"
     pages_dir.mkdir(parents=True, exist_ok=True)
     manifest_files = []
-    for ri2, (rp0, rpages) in enumerate(zip(reports, report_page_lists), 1):
+    for ri2, rp0, rpages in rendered:
         for pi2, strokes in enumerate(rpages, 1):
             render_one_page(strokes, tpl.paper_w, tpl.paper_h,
                             pages_dir / f"f{ri2}p{pi2}.png")
+        # 页数变少时清掉该文件多出来的旧页图（否则预览可能翻到已不存在的内容）
+        for stale in pages_dir.glob(f"f{ri2}p*.png"):
+            try:
+                if int(stale.stem.split("p")[1]) > len(rpages):
+                    stale.unlink()
+            except (ValueError, IndexError, OSError):
+                pass
         # 每页笔画进度→y 采样（0..100% 十等分）：预览高亮按真实笔画位置映射
         ymarks = []
         for strokes in rpages:
@@ -475,15 +504,17 @@ def main() -> int:
         manifest_files.append({"idx": ri2, "name": rp0.stem, "page_count": len(rpages),
                                "ymarks": ymarks})
     from datetime import datetime, timezone
-    # 增量预览：保留本次未重排文件的旧页图记录（only_idx 只跑一份时其余不丢）
+    # 增量预览：保留本次未重排文件的旧页图记录（只有 --merge-manifest 时才合并；
+    # 全量预览必须整体覆盖，否则已删文件的记录会残留）
     _old_mf = {}
-    try:
-        _prev = pages_dir / "manifest.json"
-        if _prev.exists():
-            _old_mf = {f.get("name"): f for f in
-                       json.loads(_prev.read_text(encoding="utf-8")).get("files", [])}
-    except Exception:
-        pass
+    if args.merge_manifest:
+        try:
+            _prev = pages_dir / "manifest.json"
+            if _prev.exists():
+                _old_mf = {f.get("name"): f for f in
+                           json.loads(_prev.read_text(encoding="utf-8")).get("files", [])}
+        except Exception:
+            pass
     _new_names = {f.get("name") for f in manifest_files}
     merged_files = manifest_files + [f for n, f in _old_mf.items() if n not in _new_names]
     merged_files.sort(key=lambda f: f.get("idx", 0))
