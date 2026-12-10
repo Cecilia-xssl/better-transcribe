@@ -8,14 +8,17 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import defaultdict
 from dataclasses import dataclass, field
+from itertools import accumulate, groupby
 from pathlib import Path
 from random import Random
 
 from docx import Document
+from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
-from docx.table import Table
+from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
@@ -753,15 +756,18 @@ def _run_size_mm(run, default_pt: float = 12.0) -> float:
     return pt * PT2MM
 
 
-def _paragraph_geometry(para: Paragraph, size_mm: float):
-    """解析正文、段落样式及文档默认值中的缩进和对齐。"""
-    properties = [para._p.pPr]
-    style = para.style
+def _style_chain(style):
     seen = set()
     while style is not None and style.style_id not in seen:
         seen.add(style.style_id)
-        properties.append(style.element.find(qn("w:pPr")))
+        yield style
         style = style.base_style
+
+
+def _paragraph_geometry(para: Paragraph, size_mm: float):
+    """解析正文、段落样式及文档默认值中的缩进和对齐。"""
+    properties = [para._p.pPr]
+    properties.extend(style.element.find(qn("w:pPr")) for style in _style_chain(para.style))
     defaults = para.part.package.main_document_part.styles.element.find(
         f"{qn('w:docDefaults')}/{qn('w:pPrDefault')}/{qn('w:pPr')}"
     )
@@ -778,10 +784,14 @@ def _paragraph_geometry(para: Paragraph, size_mm: float):
                     continue
         return None
 
-    left = right = first = align = None
+    left = right = first = align = rtl = None
     for pp in properties:
         if align is None and pp.jc is not None:
-            align = pp.jc.val
+            align = pp.jc.get(qn("w:val"))
+        if rtl is None:
+            bidi = pp.find(qn("w:bidi"))
+            if bidi is not None:
+                rtl = bidi.get(qn("w:val"), "1") not in ("0", "false", "off")
         ind = pp.find(qn("w:ind"))
         if ind is None:
             continue
@@ -792,7 +802,12 @@ def _paragraph_geometry(para: Paragraph, size_mm: float):
         if first is None:
             hanging = indent_value(ind, ("hangingChars", "hanging"))
             first = -hanging if hanging is not None else indent_value(ind, ("firstLineChars", "firstLine"))
-    return left or 0.0, right or 0.0, first or 0.0, align
+    left_align, right_align = WD_ALIGN_PARAGRAPH.LEFT, WD_ALIGN_PARAGRAPH.RIGHT
+    alignments = {
+        "left": left_align, "right": right_align, "center": WD_ALIGN_PARAGRAPH.CENTER,
+        "start": right_align if rtl else left_align, "end": left_align if rtl else right_align,
+    }
+    return left or 0.0, right or 0.0, first or 0.0, alignments.get(align)
 
 
 def _paragraph_lines(ctx: Ctx, para: Paragraph, flow, box_w: float,
@@ -810,6 +825,17 @@ def _paragraph_lines(ctx: Ctx, para: Paragraph, flow, box_w: float,
             inset += slack
         line["left"] = left + inset
     return lines
+
+
+def _keep_with_next(para: Paragraph) -> bool:
+    keep = para.paragraph_format.keep_with_next
+    if keep is not None:
+        return keep
+    for style in _style_chain(para.style):
+        keep = style.paragraph_format.keep_with_next
+        if keep is not None:
+            return keep
+    return False
 
 
 def estimate_para_height(ctx: Ctx, para: Paragraph, box_w: float,
@@ -902,106 +928,211 @@ def _offset_table_cell(strokes: list[Stroke], rng: Random, strength: float,
         stroke.points = [(x + dx, y + dy) for x, y in stroke.points]
 
 
-def layout_table(ctx: Ctx, tbl: Table, y: float, box_l: float, box_w: float,
-                 default_pt: float = 11.0) -> float:
-    rows = tbl.rows
-    n_cols = len(rows[0].cells) if rows else 0
-    if n_cols == 0:
-        return y
-    # 列宽：优先 tblGrid
-    col_ws: list[float] = []
-    try:
-        for gc in tbl._tbl.tblGrid.gridCol_lst:
-            col_ws.append(gc.w.mm)
-        if len(col_ws) != n_cols:
-            raise ValueError
-    except Exception:
-        col_ws = [box_w / n_cols] * n_cols
-    pad = 0.8  # 单元格内边距 mm（紧凑）
-    min_sz = 3.2 * (default_pt / REF_PT)  # 表格字号下限 mm（随「字号」缩放）——量测/换行/绘制必须同源取此值，否则文字比格子宽、压线重叠
+@dataclass
+class _TableCellPlan:
+    cell: _Cell
+    row_start: int
+    row_stop: int
+    col_start: int
+    col_stop: int
+    lines: list[dict] = field(default_factory=list)
+    pad_x: float = 0.0
 
-    def csz(r) -> float:
-        return max(_run_size_mm(r, default_pt), min_sz)
 
-    # 列宽适配内容：按列内容实际所需宽度压缩/放大，避免表格撑满浪费空间
-    need = []
-    for ci in range(n_cols):
-        w_need = 2 * pad
-        for row in rows:
-            cell = row.cells[ci]
-            for pp in cell.paragraphs:
-                runs = [r for r in pp.runs if r.text]
-                left, right, first, _ = _paragraph_geometry(pp, csz(runs[0]) if runs else min_sz)
-                w_line = 0.0
-                for r in runs:
-                    sz = csz(r)
-                    w_line += sum(char_advance_mm(ctx, c, sz) for c in expand_chars(r.text, ctx))
-                w_need = max(w_need, w_line + left + right + max(0.0, first) + 2 * pad)
-        need.append(w_need)
-    tot = sum(need) or 1.0
-    if tot < box_w:
-        col_ws = need                       # 内容窄：不撑满，右侧留白
-    else:
-        col_ws = [w * box_w / tot for w in need]
-        # 挤压下限=一个字号下限字符宽；内容本身更窄才允许更窄（防极端挤扁致逐字竖排）
-        floor = 2 * pad + min_sz
-        col_ws = [max(c, min(n, floor)) for c, n in zip(col_ws, need)]
+@dataclass
+class _TablePlan:
+    x: float
+    columns: list[float]
+    rows: list[float]
+    cells: list[_TableCellPlan]
+    breaks: list[int]
 
-    # 先量全部行（行高 + 各格折行）
-    row_data: list[tuple[float, list[list[dict]]]] = []
-    for row in rows:
-        cell_lines: list[list[dict]] = []
-        row_h = default_pt * PT2MM * 1.6 + 2 * pad
-        for ci in range(n_cols):
-            cell = row.cells[ci]
-            all_lines: list[dict] = []
-            for p in cell.paragraphs:
-                flow = [("text", r.text, csz(r)) for r in p.runs if r.text]
-                if not flow:
-                    continue
-                # 换行宽度=格子实际内宽（+0.05 余量吸收浮点误差，防恰好等宽被折行；
-                # 不许大于内宽，否则文字压线）
-                width = max(col_ws[ci] - 2 * pad, 1.0) + 0.05
-                all_lines.extend(_paragraph_lines(ctx, p, flow, width, default_pt, 1.3))
-            cell_lines.append(all_lines)
-            h = sum(ln["advance"] for ln in all_lines) + 2 * pad
-            row_h = max(row_h, h)
-        row_data.append((row_h, cell_lines))
 
-    # 网格线只画唯一横竖线（不逐格画方框：省时，且共享边不重复描、减少拖纸）
-    ys = [y]
-    for row_h, _ in row_data:
-        ys.append(ys[-1] + row_h)
-    xs = [box_l]
-    for w in col_ws:
-        xs.append(xs[-1] + w)
-    for yy in ys:
-        ctx.strokes.append(Stroke([(xs[0], yy), (xs[-1], yy)]))
-    for xx in xs:
-        ctx.strokes.append(Stroke([(xx, ys[0]), (xx, ys[-1])]))
+_CELL_PAD = 0.8
+_TABLE_AFTER = 2.5
+
+
+def _table_alignment(tbl: Table) -> WD_TABLE_ALIGNMENT:
+    properties = [tbl._tbl.tblPr]
+    properties.extend(style.element.find(qn("w:tblPr")) for style in _style_chain(tbl.style))
+    for props in properties:
+        align = props.find(qn("w:jc")) if props is not None else None
+        if align is not None:
+            value = align.get(qn("w:val"))
+            if value == "center":
+                return WD_TABLE_ALIGNMENT.CENTER
+            if value in ("right", "end"):
+                return WD_TABLE_ALIGNMENT.RIGHT
+            if value in ("left", "start"):
+                break
+    return WD_TABLE_ALIGNMENT.LEFT
+
+
+def _measure_table(ctx: Ctx, tbl: Table, box_l: float, box_w: float,
+                   default_pt: float) -> _TablePlan:
+    # python-docx returns the same XML cell for each slot of a merged cell.
+    # Use its full rectangle for measurement and draw its text only once.
+    cells: dict[object, _TableCellPlan] = {}
+    rows = list(tbl.rows)
+    n_cols = 0
+    for ri, row in enumerate(rows):
+        # Older python-docx versions do not expose grid_cols_before.
+        leading = row._tr.find(f"{qn('w:trPr')}/{qn('w:gridBefore')}")
+        first_col = int(leading.get(qn("w:val"), "0")) if leading is not None else 0
+        for ci, cell in enumerate(row.cells, first_col):
+            n_cols = max(n_cols, ci + 1)
+            if cell._tc in cells:
+                item = cells[cell._tc]
+                item.row_stop = ri + 1
+                item.col_stop = max(item.col_stop, ci + 1)
+            else:
+                cells[cell._tc] = _TableCellPlan(cell, ri, ri + 1, ci, ci + 1)
+    if not cells:
+        return _TablePlan(box_l, [0.0], [0.0], [], [])
+
+    min_size = 3.2 * default_pt / REF_PT
+    need = [2 * _CELL_PAD] * n_cols
+    merged_widths = []
+    for item in cells.values():
+        cell_width = 2 * _CELL_PAD
+        for paragraph in item.cell.paragraphs:
+            runs = [r for r in paragraph.runs if r.text]
+            size = max(_run_size_mm(runs[0], default_pt), min_size) if runs else min_size
+            left, right, first, _ = _paragraph_geometry(paragraph, size)
+            line_width = 0.0
+            for run in runs:
+                size = max(_run_size_mm(run, default_pt), min_size)
+                for ch in expand_chars(run.text, ctx):
+                    if ch == "\n":
+                        cell_width = max(cell_width, line_width + left + right + first + 2 * _CELL_PAD)
+                        line_width = 0.0
+                        first = 0.0
+                    else:
+                        line_width += char_advance_mm(ctx, ch, size)
+            cell_width = max(cell_width, line_width + left + right + first + 2 * _CELL_PAD)
+        start, stop = item.col_start, item.col_stop
+        if stop == start + 1:
+            need[start] = max(need[start], cell_width)
+        else:
+            merged_widths.append((start, stop, cell_width))
+
+    for start, stop, cell_width in merged_widths:
+        extra = (cell_width - sum(need[start:stop])) / (stop - start)
+        if extra > 0:
+            for col in range(start, stop):
+                need[col] += extra
+
+    table_width = sum(need)
+    if table_width > box_w:
+        minimum = [min(width, 2 * _CELL_PAD + min_size) for width in need]
+        min_width = sum(minimum)
+        if min_width >= box_w:
+            need = [width * box_w / min_width for width in minimum]
+        else:
+            ratio = (box_w - min_width) / (table_width - min_width)
+            need = [low + (width - low) * ratio for low, width in zip(minimum, need)]
+    columns = list(accumulate(need, initial=0.0))
+    slack = max(0.0, box_w - columns[-1])
+    align = _table_alignment(tbl)
+    x = box_l
+    if align == WD_TABLE_ALIGNMENT.CENTER:
+        x += slack / 2
+    elif align == WD_TABLE_ALIGNMENT.RIGHT:
+        x += slack
+
+    row_heights = [default_pt * PT2MM * 1.6 + 2 * _CELL_PAD] * len(rows)
+    for item in cells.values():
+        cell_width = columns[item.col_stop] - columns[item.col_start]
+        item.pad_x = min(_CELL_PAD, cell_width / 4)
+        width = cell_width - 2 * item.pad_x
+        for paragraph in item.cell.paragraphs:
+            flow = [("text", run.text, max(_run_size_mm(run, default_pt), min_size))
+                    for run in paragraph.runs if run.text]
+            if flow:
+                item.lines.extend(_paragraph_lines(ctx, paragraph, flow, width + 0.05, default_pt, 1.3))
+
+    # Measure single rows first. A taller merged cell then extends its last
+    # row only if its combined rows still cannot contain the text.
+    for item in sorted(cells.values(), key=lambda cell: cell.row_stop - cell.row_start):
+        height = sum(line["advance"] for line in item.lines) + 2 * _CELL_PAD
+        room = sum(row_heights[item.row_start:item.row_stop])
+        row_heights[item.row_stop - 1] += max(0.0, height - room)
+    blocked = {ri for cell in cells.values() for ri in range(cell.row_start + 1, cell.row_stop)}
+    breaks = [ri for ri in range(1, len(rows) + 1) if ri not in blocked]
+    return _TablePlan(x, columns, list(accumulate(row_heights, initial=0.0)), list(cells.values()), breaks)
+
+
+def _draw_table_rows(ctx: Ctx, plan: _TablePlan, y: float, start: int, stop: int) -> float:
+    cells = [cell for cell in plan.cells if start <= cell.row_start and cell.row_stop <= stop]
+    xs = [plan.x + x for x in plan.columns]
+    ys = [y + offset - plan.rows[start] for offset in plan.rows]
+    horizontal = defaultdict(set)
+    vertical = defaultdict(set)
+    for cell in cells:
+        across = range(cell.col_start, cell.col_stop)
+        down = range(cell.row_start, cell.row_stop)
+        horizontal[cell.row_start].update(across)
+        horizontal[cell.row_stop].update(across)
+        vertical[cell.col_start].update(down)
+        vertical[cell.col_stop].update(down)
+
+    # Join contiguous edges and draw shared boundaries only once.
+    for edges, fixed, along, swap in ((horizontal, ys, xs, False), (vertical, xs, ys, True)):
+        for idx, edges_at_idx in sorted(edges.items()):
+            for _, run in groupby(enumerate(sorted(edges_at_idx)), key=lambda pair: pair[1] - pair[0]):
+                segment = [edge for _, edge in run]
+                a, b = along[segment[0]], along[segment[-1] + 1]
+                points = [(fixed[idx], a), (fixed[idx], b)] if swap else [(a, fixed[idx]), (b, fixed[idx])]
+                ctx.strokes.append(Stroke(points))
 
     # 表格用单独的随机序列，反复预览可复现，正文的抖动也不受影响。
     strength = min(1.5, max(0.0, ctx.jitter_pct / 3))
-    for ri, (_, cell_lines) in enumerate(row_data):
-        for ci, lines in enumerate(cell_lines):
-            cell_start = len(ctx.strokes)
-            ty = ys[ri] + pad
-            for ln in lines:
-                baseline = ty + ln["ascent"]
-                for _, c, sz, off, font in ln["items"]:
-                    glyph_start = len(ctx.strokes)
-                    draw_char(ctx, c, xs[ci] + pad + ln["left"] + off, baseline, sz, font)
-                    if strength and c.isdecimal():
-                        _vary_table_digit(ctx.strokes[glyph_start:], ctx._table_rng, strength, ctx.char_spacing_mm)
-                ty += ln["advance"]
-            if strength:
-                _offset_table_cell(ctx.strokes[cell_start:], ctx._table_rng, strength,
-                                   xs[ci], ys[ri], xs[ci + 1], ys[ri + 1])
-    return ys[-1]
+    for cell in cells:
+        x0, x1 = xs[cell.col_start], xs[cell.col_stop]
+        y0, y1 = ys[cell.row_start], ys[cell.row_stop]
+        ty = y0 + _CELL_PAD
+        cell_start = len(ctx.strokes)
+        available = y1 - y0 - 2 * _CELL_PAD - sum(line["advance"] for line in cell.lines)
+        align = cell.cell.vertical_alignment
+        if align == WD_CELL_VERTICAL_ALIGNMENT.CENTER:
+            ty += available / 2
+        elif align == WD_CELL_VERTICAL_ALIGNMENT.BOTTOM:
+            ty += available
+        for line in cell.lines:
+            baseline = ty + line["ascent"]
+            for _, ch, size, off, font in line["items"]:
+                glyph_start = len(ctx.strokes)
+                draw_char(ctx, ch, x0 + cell.pad_x + line["left"] + off, baseline, size, font)
+                if strength and ch.isdecimal():
+                    _vary_table_digit(ctx.strokes[glyph_start:], ctx._table_rng, strength, ctx.char_spacing_mm)
+            ty += line["advance"]
+        if strength:
+            _offset_table_cell(ctx.strokes[cell_start:], ctx._table_rng, strength, x0, y0, x1, y1)
+    return ys[stop]
 
+
+def layout_table(ctx: Ctx, tbl: Table, y: float, box_l: float, box_w: float,
+                 default_pt: float = 11.0) -> float:
+    plan = _measure_table(ctx, tbl, box_l, box_w, default_pt)
+    return _draw_table_rows(ctx, plan, y, 0, len(plan.rows) - 1)
 
 
 # ---------- 入口 ----------
+
+_PAGE_FIELD = "\0PAGE\0"
+
+
+def _hf_paragraph_text(para: Paragraph) -> str:
+    text = para.text.strip()
+    if text and not text.isdecimal():
+        return text
+    complex_field = "".join(node.text or "" for node in para._p.xpath(".//w:instrText"))
+    simple_fields = [node.get(qn("w:instr"), "") for node in para._p.xpath(".//w:fldSimple")]
+    for instruction in (complex_field, *simple_fields):
+        if instruction.strip().upper().split()[:1] == ["PAGE"]:
+            return _PAGE_FIELD
+    return text
+
 
 def _hf_text(doc) -> tuple[str, str]:
     """提取页眉/页脚文本（各 section 的 header/footer 合并去重）。"""
@@ -1011,15 +1142,15 @@ def _hf_text(doc) -> tuple[str, str]:
         for part in (sec.header, sec.first_page_header, sec.even_page_header):
             try:
                 for p in part.paragraphs:
-                    if p.text.strip():
-                        hs.append(p.text.strip())
+                    if text := _hf_paragraph_text(p):
+                        hs.append(text)
             except Exception:
                 pass
         for part in (sec.footer, sec.first_page_footer, sec.even_page_footer):
             try:
                 for p in part.paragraphs:
-                    if p.text.strip():
-                        fs.append(p.text.strip())
+                    if text := _hf_paragraph_text(p):
+                        fs.append(text)
             except Exception:
                 pass
     return " ".join(dict.fromkeys(hs)), " ".join(dict.fromkeys(fs))
@@ -1034,14 +1165,15 @@ def _draw_centered(ctx: Ctx, text: str, cx: float, baseline: float, size: float)
 
 
 def _draw_hf(ctx: Ctx, box: tuple[float, float, float, float],
-             htxt: str, ftxt: str) -> None:
+             htxt: str, ftxt: str, page_no: int) -> None:
     """页眉画在区域上方居中，页脚画在区域下方居中。"""
     bx, by, bw, bh = box
     cx = bx + bw / 2.0
     if htxt:
-        _draw_centered(ctx, htxt, cx, by - 4.0, 3.2)
+        _draw_centered(ctx, htxt.replace(_PAGE_FIELD, str(page_no)), cx, max(4.0, by - 4.0), 3.2)
     if ftxt:
-        _draw_centered(ctx, ftxt, cx, by + bh + 6.0, 3.2)
+        baseline = min(ctx.page_h - 1.0, by + bh + 6.0)
+        _draw_centered(ctx, ftxt.replace(_PAGE_FIELD, str(page_no)), cx, baseline, 3.2)
 
 
 def layout_docx(docx_path: str | Path, font: GFont, ctx: Ctx | None = None,
@@ -1066,7 +1198,7 @@ def layout_docx(docx_path: str | Path, font: GFont, ctx: Ctx | None = None,
     htxt, ftxt = ("", "")
     if with_headers:
         htxt, ftxt = _hf_text(doc)
-        _draw_hf(ctx, boxes[0], htxt, ftxt)
+        _draw_hf(ctx, boxes[0], htxt, ftxt, 1)
 
     def overflow(force: bool = False) -> bool:
         """超出当前区域时翻到下一区域；无后续区域则截断。"""
@@ -1081,43 +1213,73 @@ def layout_docx(docx_path: str | Path, font: GFont, ctx: Ctx | None = None,
         y = by
         marks.append(len(ctx.strokes))
         if with_headers:
-            _draw_hf(ctx, boxes[page_no], htxt, ftxt)
+            _draw_hf(ctx, boxes[page_no], htxt, ftxt, page_no + 1)
         return False
 
-    body = doc.element.body
-    from docx.oxml.ns import qn
+    pending_table = None
+
+    def table_plan(element):
+        nonlocal pending_table
+        if pending_table is None or pending_table[0] is not element or pending_table[1] != (bx, bw):
+            pending_table = element, (bx, bw), _measure_table(ctx, Table(element, doc), bx, bw, default_pt)
+        return pending_table[2]
 
     para_seen = 0
-    for child in body.iterchildren():
+    caption_table = None
+    for child in doc.element.body.iterchildren():
         if truncated:
             break
         if child.tag == qn("w:p"):
-            if skip_first_para and para_seen == 0 and Paragraph(child, doc).text.strip():
+            para = Paragraph(child, doc)
+            if skip_first_para and para_seen == 0 and para.text.strip():
                 para_seen += 1
                 continue  # 跳过首段（标题，表头题目栏已写）
             para_seen += 1
-        # 块前预检：剩余空间不足一行则先翻页
-        if y + 10.0 > by + bh:
-            if overflow():
-                break
-        if child.tag == qn("w:p"):
-            para = Paragraph(child, doc)
-            # 文本/图片/形状/公式统一走段落 token 流（图片按行内原子随文排，超宽自动缩）
+            caption_table = None
             est = estimate_para_height(ctx, para, bw, default_pt=default_pt)
-            if y + est > by + bh:
-                if overflow(force=True):
-                    break
+            need = est
+            following = child.getnext()
+            if following is not None and following.tag == qn("w:tbl") and _keep_with_next(para):
+                plan = table_plan(following)
+                if plan.breaks:
+                    full = est + plan.rows[-1]
+                    first_rows = est + plan.rows[plan.breaks[0]]
+                    if first_rows <= bh:
+                        need = full if full <= bh else first_rows
+                        caption_table = following
+            if y + need > by + bh and y > by and overflow(force=True):
+                break
             y = layout_paragraph(ctx, para, y, bx, bw, default_pt=default_pt)
-            overflow()
         elif child.tag == qn("w:tbl"):
-            tbl = Table(child, doc)
-            # 表格整体预估高度（保守），放不下先翻页
-            est_h = len(tbl.rows) * 14.0 + 10.0
-            if y + est_h > by + bh:
-                if overflow(force=True):
+            start = 0
+            while not truncated:
+                plan = table_plan(child)
+                if start == len(plan.rows) - 1:
+                    if start:
+                        y += _TABLE_AFTER
                     break
-            y = layout_table(ctx, tbl, y, bx, bw, default_pt=default_pt)
-            overflow()
+                available = by + bh - y
+                # A table that fits on a fresh page stays together. Larger
+                # tables continue at row boundaries without cutting merges.
+                whole = plan.rows[-1] - plan.rows[start]
+                if start == 0 and child is not caption_table and available < whole <= bh and y > by:
+                    overflow(force=True)
+                    continue
+                stop = max((end for end in plan.breaks
+                            if end > start and plan.rows[end] - plan.rows[start] <= available + 1e-8),
+                           default=start)
+                if stop == start:
+                    if y > by:
+                        overflow(force=True)
+                        continue
+                    # Even a fresh page cannot fit this row or merged group.
+                    # Report truncation instead of drawing beyond the body.
+                    truncated = True
+                    break
+                y = _draw_table_rows(ctx, plan, y, start, stop)
+                start = stop
+                if start < len(plan.rows) - 1:
+                    overflow(force=True)
 
     # 拆页 → 逐页纸面裁剪（超出页底/页外的笔画丢弃，防悬空/撞机）
     marks.append(len(ctx.strokes))

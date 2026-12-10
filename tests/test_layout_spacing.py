@@ -1,17 +1,21 @@
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 from docx import Document
 from docx.enum.style import WD_STYLE_TYPE
+from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Mm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "headless"))
 
 from gfont import Glyph
-from layout import Ctx, PT2MM, char_advance_mm, draw_char, estimate_para_height, layout_paragraph, layout_table, wrap_runs
+from layout import (Ctx, PT2MM, char_advance_mm, draw_char, estimate_para_height,
+                    layout_docx, layout_paragraph, layout_table, wrap_runs)
 from template import render_text, text_width
 
 
@@ -95,6 +99,16 @@ class IndentationTest(unittest.TestCase):
         p.paragraph_format.first_line_indent = Mm(0)
         self.assertEqual(self.draw(p)[0][0], 10)
 
+    def test_paragraph_handles_start_end_alignment_from_libreoffice(self):
+        paragraph = Document().add_paragraph("内")
+        props = paragraph._p.get_or_add_pPr()
+        align = props.get_or_add_jc()
+        for logical, expected in (("start", 10), ("end", 24)):
+            align.set(qn("w:val"), logical)
+            self.assertEqual(self.draw(paragraph)[0][0], expected)
+        props.append(OxmlElement("w:bidi"))
+        self.assertEqual(self.draw(paragraph)[0][0], 10)
+
     def test_fixed_indent_and_hanging_indent(self):
         p = Document().add_paragraph("内" * 10)
         pf = p.paragraph_format
@@ -159,3 +173,126 @@ class TableHandwritingTest(unittest.TestCase):
             offsets.append(zero[0][1] - plain[start + 1][0][1])
         self.assertGreater(max(widths) - min(widths), 0.10)
         self.assertGreater(max(offsets) - min(offsets), 0.20)
+
+
+class TableLayoutTest(unittest.TestCase):
+    def render_docx(self, doc, height, page_limit=10):
+        font = SampleFont()
+        ctx = Ctx(font, page_w=100, page_h=100)
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "排版验证.docx"
+            doc.save(path)
+            return layout_docx(path, font, ctx, max_pages=page_limit,
+                               boxes=[(10, 5, 50, height)] * page_limit, with_headers=False)
+
+    def test_table_uses_document_alignment_and_style_fallback(self):
+        doc = Document()
+        table = doc.add_table(rows=1, cols=2)
+        table.cell(0, 0).text = "观"
+        style = doc.styles.add_style("表格居中", WD_STYLE_TYPE.TABLE)
+        props = OxmlElement("w:tblPr")
+        jc = OxmlElement("w:jc")
+        jc.set(qn("w:val"), "center")
+        props.append(jc)
+        style.element.append(props)
+        table.style = style
+
+        for alignment, fraction in ((None, 0.5), (WD_TABLE_ALIGNMENT.CENTER, 0.5),
+                                    (WD_TABLE_ALIGNMENT.RIGHT, 1.0), (WD_TABLE_ALIGNMENT.LEFT, 0.0)):
+            with self.subTest(alignment=alignment):
+                table.alignment = alignment
+                ctx = Ctx(SampleFont())
+                layout_table(ctx, table, 3, 10, 60)
+                x0, x1 = [x for x, _ in ctx.strokes[0].points]
+                self.assertAlmostEqual(x0, 10 + fraction * (60 - (x1 - x0)))
+
+    def test_short_table_fits_remaining_page_by_its_measured_height(self):
+        doc = Document()
+        doc.add_paragraph("内")
+        table = doc.add_table(rows=2, cols=1)
+        table.cell(1, 0).text = "观"
+        res = self.render_docx(doc, 24, page_limit=1)
+        self.assertFalse(res.truncated)
+        self.assertEqual(res.pages_used, 1)
+        self.assertEqual(len(res.strokes), 7)
+
+    def test_caption_stays_with_table_and_body_clears_the_grid(self):
+        doc = Document()
+        for _ in range(4):
+            doc.add_paragraph("内")
+        style = doc.styles.add_style("表题", WD_STYLE_TYPE.PARAGRAPH)
+        style.paragraph_format.keep_with_next = True
+        doc.add_paragraph("观", style=style)
+        table = doc.add_table(rows=2, cols=1)
+        table.cell(0, 0).text = "1"
+        doc.add_paragraph("2")
+        res = self.render_docx(doc, 34)
+        self.assertFalse(res.truncated)
+        self.assertEqual(len(res.pages), 2)
+        self.assertEqual(len(res.pages[0]), 4)
+        caption, first_rule, *_ = res.pages[1]
+        gap = min(y for _, y in res.pages[1][-1].points) - res.pages[1][3].points[0][1]
+        self.assertLess(max(y for _, y in caption.points), first_rule.points[0][1])
+        self.assertGreater(gap, 2)
+
+    def test_merged_cells_keep_only_visible_edges_and_draw_text_once(self):
+        table = Document().add_table(rows=3, cols=3)
+        table.cell(0, 0).merge(table.cell(1, 1)).text = "观"
+        table.cell(2, 0).text = "1"
+        table.cell(2, 1).text = "2"
+        ctx = Ctx(SampleFont())
+        layout_table(ctx, table, 0, 10, 40)
+        top, horizontal_gap, full_middle, bottom, left, vertical_gap, *_ = [s.points for s in ctx.strokes]
+        self.assertEqual(len(ctx.strokes), 11)
+        self.assertGreater(horizontal_gap[0][0], left[0][0])
+        self.assertEqual(horizontal_gap[-1][0], top[-1][0])
+        self.assertEqual(vertical_gap[0][1], full_middle[0][1])
+        self.assertEqual(vertical_gap[1][1], bottom[0][1])
+
+    def test_long_table_breaks_between_rows_and_retains_merged_groups(self):
+        doc = Document()
+        table = doc.add_table(rows=7, cols=2)
+        table.cell(1, 0).merge(table.cell(2, 0)).text = "观"
+        for row in table.rows:
+            row.cells[1].text = "1"
+        res = self.render_docx(doc, 20)
+        self.assertFalse(res.truncated)
+        glyphs_per_page = [sum(x0 != x1 and y0 != y1 for ((x0, y0), (x1, y1)) in (s.points for s in page))
+                           for page in res.pages]
+        self.assertEqual(glyphs_per_page, [1, 3, 2, 2])
+        self.assertTrue(all(5 <= y <= 25 for s in res.strokes for _, y in s.points))
+
+    def test_page_field_uses_current_page_number_and_stays_on_paper(self):
+        class PageFont(SampleFont):
+            def glyph(self, char):
+                width = 25 if char == "1" else 50
+                return Glyph(char, [[(0, -50), (width, 0)]], max_x=width)
+
+        doc = Document()
+        footer = doc.sections[0].footer.paragraphs[0]
+        field = OxmlElement("w:fldSimple")
+        field.set(qn("w:instr"), "PAGE")
+        footer._p.append(field)
+        for _ in range(16):
+            doc.add_paragraph("内")
+
+        font = PageFont()
+        ctx = Ctx(font, page_w=100, page_h=100)
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "带页码.docx"
+            doc.save(path)
+            result = layout_docx(path, font, ctx, max_pages=2, boxes=[(10, 5, 50, 90)] * 2)
+        self.assertEqual(result.pages_used, 2)
+        for page, width in zip(result.pages, (0.8, 1.6)):
+            (x0, y0), (x1, y1) = page[0].points
+            self.assertAlmostEqual(x1 - x0, width)
+            self.assertTrue(95 < y0 < y1 < 100)
+
+    def test_compacted_grid_cannot_extend_past_the_writing_area(self):
+        table = Document().add_table(rows=1, cols=4)
+        for cell in table.rows[0].cells:
+            cell.text = "观" * 16
+        ctx = Ctx(SampleFont())
+        layout_table(ctx, table, 5, 10, 14)
+        self.assertAlmostEqual(ctx.strokes[0].points[-1][0], 24)
+        self.assertTrue(all(10 <= x <= 24 + 1e-8 for s in ctx.strokes for x, _ in s.points))

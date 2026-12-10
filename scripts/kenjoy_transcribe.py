@@ -239,8 +239,8 @@ def main() -> int:
 
     # 报告清单：显式 --file（按给定顺序，不受跳过过滤）优先；否则扫描目录
     if args.file:
-        reports = [Path(p) for p in args.file if Path(p).is_file()]
-        if not reports:
+        reports = [Path(p) for p in args.file]
+        if not any(p.is_file() for p in reports):
             print("--file 指定的文件都不存在。", file=sys.stderr)
             return 1
         print(f"显式文件 {len(reports)} 份（按给定顺序）")
@@ -270,10 +270,10 @@ def main() -> int:
             _given = [int(x) for x in str(args.file_idx).replace(" ", "").split(",") if x != ""]
         except ValueError:
             _given = []
-        if len(_given) == len(reports):
+        if len(_given) == len(reports) and len(set(_given)) == len(_given) and all(i > 0 for i in _given):
             _idx_of = _given
         else:
-            print(f"--file-idx 与文件数不符（{len(_given)}≠{len(reports)}），改按顺序编号", file=sys.stderr)
+            print("--file-idx 必须为每份文件提供一个不同的正整数，改按顺序编号", file=sys.stderr)
 
     outdir = Path(args.out) if args.out else kc.new_outbox(cfg)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -295,8 +295,7 @@ def main() -> int:
     batch_pages = []
     page_labels = []  # 每页的人类标签（换纸提示）
     page_meta = []    # 每页 (报告序号, 报告内页号)，手动定位用
-    report_page_lists = []  # 每份报告的完整页列表（未裁剪），用于逐页预览
-    rendered = []           # [(队列序号, 报告路径, 页列表)]——跳过的文件不占位，序号不漂移
+    rendered = []  # (队列序号, 源路径, 页列表, 纸宽, 纸高)
     print(f"共 {len(reports)} 份报告，默认字库 {font_path.name}（各文件可按模板覆盖），抖动 {args.jitter}\n")
     for ri, rp0 in enumerate(reports, 1):
         # 逐文件模板：空=照抄（无栏位表头，内容铺满纸面）
@@ -368,31 +367,36 @@ def main() -> int:
 
         _sfx = rp0.suffix.lower()
         if _sfx in (".musicxml", ".mxl") or (_sfx == ".xml"):
-            # 乐谱：MusicXML 手绘五线谱直绘进正文区（超长按行分页）
-            import math as _math
+            # 乐谱按完整谱表换页，每页从当前正文框顶部重新排。
             import musicxml
             if _sfx == ".xml" and not musicxml.is_musicxml(rp0):
                 print(f"  {ri}. {rp0.stem}：XML 非乐谱格式，跳过", file=sys.stderr)
                 continue
-            score = musicxml.parse_musicxml(rp0)
             ctx_r = make_ctx(getattr(font, 'font_mix', None))
             bx, by, bw, bh = boxes[0]
-            musicxml.draw_score(ctx_r, score, bx, by, bw, bh * 999)  # 排全部行，下面按页切
-            sc = list(ctx_r.strokes)
-            th = musicxml.estimate_score_h(score, bw)
-            n_pg = max(1, int(_math.ceil(th / max(bh, 1.0))))
-            _score_pages: list = []
-            for pi in range(n_pg):
-                lo, hi = by + pi * bh, by + (pi + 1) * bh
-                hd = [] if copy_mode else fill_sheet(tpl, make_ctx(getattr(font, 'font_mix', None)), build_fields(pi + 1), jitter=args.jitter, page_no=pi + 1)
-                pg = hd + [s for s in sc if s.points and lo <= s.points[0][1] < hi]
-                _score_pages.append(pg)
-                batch_pages.append(pg)
-                page_labels.append(f"{ri}/{len(reports)} {rp0.stem[:18]} 第{pi + 1}页")
-                page_meta.append((ri, pi + 1))
-            report_page_lists.append(_score_pages)
-            rendered.append((_idx_of[ri - 1], rp0, _score_pages))
-            print(f"  {ri}. {rp0.stem} → {n_pg} 页（乐谱），笔画 {len(sc)}")
+            try:
+                score = musicxml.parse_musicxml(rp0)
+                score_pages, truncated = musicxml.draw_score_pages(ctx_r, score, bx, by, bw, bh,
+                                                                    args.pages_per_report)
+            except Exception as exc:
+                print(f"乐谱排版失败 {rp0.name}：{exc}（跳过）", file=sys.stderr)
+                continue
+            if not score_pages:
+                print(f"{rp0.name} 没有可写的谱表（跳过）", file=sys.stderr)
+                continue
+            if not copy_mode:
+                score_pages = [
+                    fill_sheet(tpl, make_ctx(getattr(font, 'font_mix', None)), build_fields(pi),
+                               jitter=args.jitter, page_no=pi) + page
+                    for pi, page in enumerate(score_pages, 1)
+                ]
+            for pi, page in enumerate(score_pages, 1):
+                batch_pages.append(page)
+                page_labels.append(f"{ri}/{len(reports)} {rp0.stem[:18]} 第{pi}页")
+                page_meta.append((ri, pi))
+            rendered.append((_idx_of[ri - 1], rp0, score_pages, tpl.paper_w, tpl.paper_h))
+            extra = " ⚠内容超页已截断" if truncated else ""
+            print(f"  {ri}. {rp0.stem} → {len(score_pages)} 页（乐谱），笔画 {len(ctx_r.strokes)}{extra}")
             continue
 
         if rp0.suffix.lower() == ".xmind":
@@ -404,8 +408,7 @@ def main() -> int:
             hd = [] if copy_mode else fill_sheet(tpl, ctx_r, build_fields(1), jitter=args.jitter, page_no=1)
             mindmap.draw_tree(ctx_r, tree, bx, by, bw, bh)
             page = hd + list(ctx_r.strokes)
-            report_page_lists.append([page])
-            rendered.append((_idx_of[ri - 1], rp0, [page]))
+            rendered.append((_idx_of[ri - 1], rp0, [page], tpl.paper_w, tpl.paper_h))
             batch_pages.append(page)
             page_labels.append(f"{ri}/{len(reports)} {rp0.stem[:18]} 第1页")
             page_meta.append((ri, 1))
@@ -461,25 +464,24 @@ def main() -> int:
             pages = [[]]
         for pi in range(len(pages)):
             pages[pi] = (heads.get(pi + 1) or []) + pages[pi]
-        report_page_lists.append(list(pages))
-        rendered.append((_idx_of[ri - 1], rp0, list(pages)))
+        rendered.append((_idx_of[ri - 1], rp0, pages, tpl.paper_w, tpl.paper_h))
         for pi, p in enumerate(pages):
             batch_pages.append(p)
-            page_labels.append(f"{ri}/{len(reports)} {rp.stem[:18]} 第{pi + 1}页")
+            page_labels.append(f"{ri}/{len(reports)} {rp0.stem[:18]} 第{pi + 1}页")
             page_meta.append((ri, pi + 1))
         extra = " ⚠内容超页已截断" if res.truncated else ""
         imgs = len([m for m in res.missing if m.startswith("[")])
         blanks = f"，图片留白 {imgs} 处" if imgs else ""
-        print(f"  {ri}. {rp.stem} → {len(pages)} 页，笔画 {sum(len(p) for p in pages)}"
+        print(f"  {ri}. {rp0.stem} → {len(pages)} 页，笔画 {sum(len(p) for p in pages)}"
               f"{blanks}{extra}")
 
     # 逐页预览图 + manifest（在裁剪前，基于完整页列表）
     pages_dir = outdir / "pages"
     pages_dir.mkdir(parents=True, exist_ok=True)
     manifest_files = []
-    for ri2, rp0, rpages in rendered:
+    for ri2, rp0, rpages, paper_w, paper_h in rendered:
         for pi2, strokes in enumerate(rpages, 1):
-            render_one_page(strokes, tpl.paper_w, tpl.paper_h,
+            render_one_page(strokes, paper_w, paper_h,
                             pages_dir / f"f{ri2}p{pi2}.png")
         # 页数变少时清掉该文件多出来的旧页图（否则预览可能翻到已不存在的内容）
         for stale in pages_dir.glob(f"f{ri2}p*.png"):
@@ -501,30 +503,33 @@ def main() -> int:
                 else:
                     marks.append(0.0)
             ymarks.append(marks)
-        manifest_files.append({"idx": ri2, "name": rp0.stem, "page_count": len(rpages),
-                               "ymarks": ymarks})
+        manifest_files.append({"idx": ri2, "name": rp0.stem, "source": str(rp0),
+                               "page_count": len(rpages), "ymarks": ymarks})
     from datetime import datetime, timezone
-    # 增量预览：保留本次未重排文件的旧页图记录（只有 --merge-manifest 时才合并；
-    # 全量预览必须整体覆盖，否则已删文件的记录会残留）
-    _old_mf = {}
+    manifest_path = pages_dir / "manifest.json"
+    previous_files = []
     if args.merge_manifest:
         try:
-            _prev = pages_dir / "manifest.json"
-            if _prev.exists():
-                _old_mf = {f.get("name"): f for f in
-                           json.loads(_prev.read_text(encoding="utf-8")).get("files", [])}
-        except Exception:
+            previous_files = json.loads(manifest_path.read_text(encoding="utf-8")).get("files", [])
+        except (OSError, ValueError, AttributeError):
             pass
-    _new_names = {f.get("name") for f in manifest_files}
-    merged_files = manifest_files + [f for n, f in _old_mf.items() if n not in _new_names]
-    merged_files.sort(key=lambda f: f.get("idx", 0))
-    manifest = {"generated": datetime.now(timezone.utc).isoformat(), "files": merged_files}
-    (pages_dir / "manifest.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Each page filename is indexed by the queue position. Distinct source
+    # files can share a stem; a stale entry cannot own a regenerated index.
+    updated_indices = set(_idx_of)
+    new_sources = {item["source"] for item in manifest_files}
+    unchanged = [item for item in previous_files if item["idx"] not in updated_indices
+                 and item.get("source") not in new_sources]
+    merged_files = sorted([*unchanged, *manifest_files], key=lambda item: item["idx"])
+    kc.atomic_write_json(manifest_path, {
+        "generated": datetime.now(timezone.utc).isoformat(), "files": merged_files,
+    })
     print(f"逐页预览：{pages_dir}（{len(manifest_files)} 份）")
 
     total = len(batch_pages)
     print(f"\n合计 {total} 页。")
+    if not total:
+        print("没有生成任何页面。", file=sys.stderr)
+        return 1
 
     # 未裁剪快照：断点回填的页内进度%必须按整页绝对口径（裁剪后再算只剩相对余量）
     full_pages = list(batch_pages)
@@ -584,7 +589,7 @@ def main() -> int:
     origin_mark = [Stroke([(dot_x, dot_y), (dot_x + 0.2, dot_y)], dwell_ms=300.0)]
     pass  # 定位校验闸默认关闭（模板 verify_dot 开启才画，避免起点跑去左上角干涉区）
     png = outdir / "preview.png"
-    render_pages(batch_pages, tpl.paper_w, tpl.paper_h, png)
+    render_pages(batch_pages, max(item[3] for item in rendered), max(item[4] for item in rendered), png)
     print(f"预览：{png}")
 
     feed = args.feed if args.feed is not None else float(td.get("feed", 4800.0))

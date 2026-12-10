@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 
 EXE_NAME = "奎享雕刻.exe"
@@ -244,7 +245,15 @@ def _find_soffice() -> Path | None:
     return None
 
 
-def sanitize_docx(path: Path) -> Path:
+def _docx_cache_path(src: Path, out_dir: Path | None, kind: str) -> Path:
+    cache = out_dir or (Path.home() / ".KenjoyDraw" / "mimo-outbox" / "docx-cache")
+    stamp = src.stat()
+    identity = f"{os.path.normcase(str(src.resolve()))}\0{stamp.st_size}\0{stamp.st_mtime_ns}"
+    key = sha256(identity.encode("utf-8")).hexdigest()[:20]
+    return cache / f"{src.stem[:80]}.{key}.{kind}.docx"
+
+
+def sanitize_docx(path: Path, out_dir: Path | None = None) -> Path:
     """剔除 docx 里的坏 zip 条目与悬挂关系（如 Target="../NULL"）。
 
     python-docx 打开时按关系表走部件，指向不存在部件的 rel 会 KeyError 崩掉
@@ -252,11 +261,13 @@ def sanitize_docx(path: Path) -> Path:
     才清 rels，纯悬挂目标（zip 里根本没这个名字）就漏过去了。
     """
     import posixpath
-    import re as _re
     import zipfile as _zf
     from xml.etree import ElementTree as _ET
 
     _RELS_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+    dst = _docx_cache_path(path, out_dir, "clean")
+    if dst.is_file():
+        return dst
     try:
         with _zf.ZipFile(path) as z:
             data = {n: z.read(n) for n in z.namelist()}
@@ -265,7 +276,7 @@ def sanitize_docx(path: Path) -> Path:
     changed = False
 
     # ① 非法 zip 条目名（空 / NULL / 含 ..）
-    bad = [n for n in data if not n or n.upper() == "NULL" or ".." in n]
+    bad = [n for n in data if not n or n.upper() == "NULL" or ".." in n.split("/")]
     for n in bad:
         data.pop(n, None)
         changed = True
@@ -297,74 +308,60 @@ def sanitize_docx(path: Path) -> Path:
 
     if not changed:
         return path
-    tmp = path.with_suffix(path.suffix + ".clean")
-    with _zf.ZipFile(tmp, "w", _zf.ZIP_DEFLATED) as z:
-        for n, blob in data.items():
-            z.writestr(n, blob)
-    tmp.replace(path)
-    print(f"  [sanitize] 清理坏条目 {len(bad)} 个 / 悬挂关系：{path.name}")
-    return path
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dst.parent) as work:
+        tmp = Path(work) / dst.name
+        with _zf.ZipFile(tmp, "w", _zf.ZIP_DEFLATED) as z:
+            for n, blob in data.items():
+                z.writestr(n, blob)
+        tmp.replace(dst)
+    print(f"  [sanitize] 清理坏条目 {len(bad)} 个 / 悬挂关系：{path.name}（使用缓存副本）")
+    return dst
 
 
 def ensure_docx(path: str | Path, out_dir: Path | None = None) -> Path:
-    """确保输入是 .docx：.doc / .pdf 自动转换，.docx 原样返回。
-
-    转换产物缓存到 out_dir（默认 outbox/docx-cache/），文件未变则复用。
-    """
-    import subprocess
-    import time
-
+    """将支持的文档转换成 DOCX。原始文件只读，缓存按源路径和版本区分。"""
     src = Path(path)
-    if not src.exists():
+    if not src.is_file():
         raise FileNotFoundError(src)
-
     suffix = src.suffix.lower()
-    if suffix == ".pdf":
-        out_dir = out_dir or (Path.home() / ".KenjoyDraw" / "mimo-outbox" / "docx-cache")
-        out_dir.mkdir(parents=True, exist_ok=True)
-        dst = out_dir / (src.stem + ".converted.docx")
-        if dst.exists() and dst.stat().st_mtime >= src.stat().st_mtime:
-            return dst
-        sys.path.insert(0, str(Path(__file__).resolve().parent / "headless"))
-        from pdfconv import pdf_to_docx
-        return pdf_to_docx(src, dst)
-
-    if suffix in (".xlsx", ".xlsm"):
-        out_dir = out_dir or (Path.home() / ".KenjoyDraw" / "mimo-outbox" / "docx-cache")
-        out_dir.mkdir(parents=True, exist_ok=True)
-        dst = out_dir / (src.stem + ".converted.docx")
-        if dst.exists() and dst.stat().st_mtime >= src.stat().st_mtime:
-            return dst
-        sys.path.insert(0, str(Path(__file__).resolve().parent / "headless"))
-        from sheetconv import xlsx_to_docx
-        return xlsx_to_docx(src, dst)
-
-    if suffix in (".txt", ".md", ".markdown"):
-        out_dir = out_dir or (Path.home() / ".KenjoyDraw" / "mimo-outbox" / "docx-cache")
-        out_dir.mkdir(parents=True, exist_ok=True)
-        dst = out_dir / (src.stem + ".converted.docx")
-        if dst.exists() and dst.stat().st_mtime >= src.stat().st_mtime:
-            return dst
-        sys.path.insert(0, str(Path(__file__).resolve().parent / "headless"))
-        from textconv import text_to_docx
-        return text_to_docx(src, dst)
-
-    if suffix != ".doc":
-        return sanitize_docx(src)
-
-    out_dir = out_dir or (Path.home() / ".KenjoyDraw" / "mimo-outbox" / "docx-cache")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    dst = out_dir / (src.stem + ".docx")
-    if dst.exists() and dst.stat().st_mtime >= src.stat().st_mtime:
+    if suffix == ".docx":
+        return sanitize_docx(src, out_dir)
+    if suffix not in {".doc", ".pdf", ".xlsx", ".xlsm", ".txt", ".md", ".markdown"}:
+        return src
+    dst = _docx_cache_path(src, out_dir, "converted")
+    if dst.is_file():
         return dst
 
-    # 引擎 1：LibreOffice（无头转换）
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "headless"))
+    if suffix == ".pdf":
+        from pdfconv import pdf_to_docx as convert
+    elif suffix in (".xlsx", ".xlsm"):
+        from sheetconv import xlsx_to_docx as convert
+    elif suffix == ".doc":
+        convert = _convert_legacy_doc
+    else:
+        from textconv import text_to_docx as convert
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    # LibreOffice 在 Windows 上返回后可能还在关闭临时用户目录。
+    with tempfile.TemporaryDirectory(dir=dst.parent, ignore_cleanup_errors=suffix == ".doc") as work:
+        tmp = Path(work) / (src.stem + ".docx")
+        convert(src, tmp)
+        tmp.replace(dst)
+    return dst
+
+
+def _convert_legacy_doc(src: Path, dst: Path) -> Path:
+    # LibreOffice 使用源文件名，输出到本次独立的缓存临时目录。
     soffice = _find_soffice()
     if soffice:
+        profile = (dst.parent.resolve() / "lo-profile").as_uri()
         r = subprocess.run(
-            [str(soffice), "--headless", "--convert-to", "docx", "--outdir", str(out_dir), str(src)],
+            [str(soffice), f"-env:UserInstallation={profile}", "--headless", "--convert-to", "docx",
+             "--outdir", str(dst.parent), str(src.resolve())],
             capture_output=True, timeout=180)
-        if dst.exists():
+        if dst.is_file():
             return dst
         raise RuntimeError(f"LibreOffice 转换失败：{r.stderr.decode(errors='replace')[:200]}")
 

@@ -1358,13 +1358,41 @@ def draw_score(ctx, score: dict, x: float, y: float, w: float, h: float) -> None
         return
 
 
-def _draw_score_impl(ctx, score, x, y, w, h) -> None:
+def draw_score_pages(ctx, score: dict, x: float, y: float, w: float, h: float,
+                     max_pages: int) -> tuple[list, bool]:
+    """Paginate at complete staff systems, using page-local coordinates."""
+    layout = _layout_systems(score, w)
+    systems = layout["systems"]
+    step = layout["sys_h"] + _SYS_GAP
+    pages = []
+    start = 0
+    while start < len(systems) and len(pages) < max_pages:
+        title = score.get("title", "") if start == 0 else ""
+        top = layout["title_h"] if title else 0.0
+        count = int((h - top + _SYS_GAP + 1e-8) // step)
+        if count <= 0:
+            raise ValueError("乐谱的一行连同标题无法放进正文区，请放大正文区")
+        end = min(start + count, len(systems))
+        page_layout = {**layout, "systems": [
+            {**system, "y": top + i * step} for i, system in enumerate(systems[start:end])
+        ]}
+        first_stroke = len(ctx.strokes)
+        _draw_score_impl(ctx, score, x, y, w, h, lay=page_layout,
+                         title=title, final_page=end == len(systems))
+        pages.append(ctx.strokes[first_stroke:])
+        start = end
+    return pages, start < len(systems)
+
+
+def _draw_score_impl(ctx, score, x, y, w, h, *, lay=None, title=None, final_page=True) -> None:
     from layout import Stroke  # noqa: F401  （确保可导入；_add 已用）
 
     d = _D
     parts = score.get("parts") or []
-    title = score.get("title") or ""
-    lay = _layout_systems(score, w)
+    if title is None:
+        title = score.get("title") or ""
+    if lay is None:
+        lay = _layout_systems(score, w)
     n_parts = lay["n_parts"]
     has_lyric = lay["has_lyric"]
     part_h = _part_h(has_lyric)
@@ -1473,7 +1501,7 @@ def _draw_score_impl(ctx, score, x, y, w, h) -> None:
                 last = (k == len(sysd["meas_idx"]) - 1)
                 if last and style == "single":
                     # 系统末小节：若不是全曲最后，画单线；全曲最后画终止线
-                    is_final = (si == len(lay["systems"]) - 1)
+                    is_final = final_page and si == len(lay["systems"]) - 1
                     style = "light-heavy" if is_final else "single"
                 bx = x + sysd["meas_x"][k] + sysd["meas_w"][k] - _MEAS_PAD_R * 0.35
                 _draw_barline(ctx, bx, y_top, d, style)

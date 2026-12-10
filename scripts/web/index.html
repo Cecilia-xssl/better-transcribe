@@ -792,6 +792,12 @@ async function pileApplyTpl(name){
   pileSync();
   autoPreview(false, idxs);           // 选中的每份都重排预览（原来只刷起点那份）
 }
+function previewIndex(manifest, file, queueIndex){
+  const exact = manifest.findIndex(entry => entry.source === file.path);
+  if(exact >= 0) return exact;
+  // 兼容旧清单。新清单按源路径区分同名文件。
+  return manifest.findIndex(entry => !entry.source && entry.idx === queueIndex + 1 && entry.name === file.name);
+}
 function pileClick(i){
   if(dragMoved || suppressClick){ dragMoved = false; suppressClick = false; return; }
   if(window._pileDrag){ return; }
@@ -801,7 +807,7 @@ function pileClick(i){
   const q = queueData[i];
   if(!q) return;
   const man = (stackData && stackData.files) || [];
-  const j = man.findIndex(f => f.name === q.name);
+  const j = previewIndex(man, q, i);
   if(j >= 0){ openViewer(j); }
   else { uiAlert('「' + q.name + '」的预览正在生成，请稍候再点'); }
 }
@@ -917,7 +923,7 @@ function renderStacks(){
   }
   const man = (stackData && stackData.files) || [];
   el.innerHTML = queueData.map((q, i) => {
-    const m = man.find(f => f.name === q.name) || null;
+    const m = man[previewIndex(man, q, i)] || null;
     const st = pileState(i + 1);
     const tag = st === 'done' ? '<div class="tag">已完成</div>'
               : st === 'start' ? '<div class="tag start">起点</div>' : '';
