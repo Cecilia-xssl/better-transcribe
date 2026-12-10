@@ -93,7 +93,9 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
 .pcard.c2{transform:rotate(3deg);left:8px;top:1px}
 .pcard.c1{transform:rotate(-1deg);top:0;overflow:hidden}
 .pcard.c1 img{width:100%;height:100%;object-fit:cover;display:block}
-.pile-cards .wm{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:32px;font-weight:700;color:rgba(28,33,40,.15);pointer-events:none;letter-spacing:1px}
+/* 缩略图上盖一层白色半透明：压住页图线条，队列序号才看得清（::after 在 img 之上、.wm 之下） */
+.pcard.c1::after{content:"";position:absolute;inset:0;background:rgba(255,255,255,.55);pointer-events:none}
+.pile-cards .wm{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:32px;font-weight:700;color:rgba(28,33,40,.42);pointer-events:none;letter-spacing:1px}
 .tplbadge{position:absolute;right:2px;bottom:2px;z-index:3;padding:1px 6px;border-radius:8px;font-size:10px;
   background:#eef2ff;color:#3538cd;border:1px solid #c7d2fe;cursor:pointer;max-width:76px;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
