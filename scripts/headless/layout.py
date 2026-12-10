@@ -10,6 +10,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
+from random import Random
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -63,6 +64,7 @@ class Ctx:
         self.char_spacing_mm: float = 0.0
         self.punctuation_spacing_mm: float = 0.0
         self._rng = None
+        self._table_rng = Random(47)
         self.fallback = None  # 兜底仿手写字库（缺字自动取字形，GFont 或兼容对象）
         self.fallback2 = None  # 二级兜底（骨架笔顺库，可联网拉取）
         self._fb_stats: dict = {}  # 兜底补字计数 {id(字库): 字数}
@@ -861,6 +863,45 @@ def layout_paragraph(ctx: Ctx, para: Paragraph, y: float, box_l: float, box_w: f
 
 # ---------- 表格 ----------
 
+def _vary_table_digit(strokes: list[Stroke], rng: Random, strength: float, spacing: float) -> None:
+    if not strokes:
+        return
+    xs, ys = zip(*(point for stroke in strokes for point in stroke.points))
+    left, right = min(xs), max(xs)
+    top, bottom = min(ys), max(ys)
+    half_width, half_height = (right - left) / 2, (bottom - top) / 2
+    cx, cy = left + half_width, top + half_height
+    scale_x = 1 + rng.uniform(-0.12, 0.08) * strength
+    scale_y = 1 + rng.uniform(-0.10, 0.10) * strength
+    slant = rng.uniform(-0.15, 0.15) * strength
+    # 横向变化最多借用一小部分字距，给相邻数字留足空隙。
+    extent = half_width * scale_x + half_height * abs(slant)
+    limit = half_width + min(0.16, max(0, spacing) / 3)
+    if extent > limit:
+        scale_x *= limit / extent
+        slant *= limit / extent
+    for stroke in strokes:
+        stroke.points = [(cx + (x - cx) * scale_x + (y - cy) * slant, cy + (y - cy) * scale_y)
+                         for x, y in stroke.points]
+
+
+def _offset_table_cell(strokes: list[Stroke], rng: Random, strength: float,
+                       left: float, top: float, right: float, bottom: float) -> None:
+    if not strokes:
+        return
+    xs, ys = zip(*(point for stroke in strokes for point in stroke.points))
+    margin = 0.35
+    # 整格轻移，保留同行数字的相对位置，以及多行文字的行距。
+    dx = rng.uniform(-0.50, 0.50) * strength
+    dy = rng.uniform(-0.40, 0.40) * strength
+    room_left, room_right = max(0, min(xs) - left - margin), max(0, right - max(xs) - margin)
+    room_up, room_down = max(0, min(ys) - top - margin), max(0, bottom - max(ys) - margin)
+    dx = max(-room_left, min(dx, room_right))
+    dy = max(-room_up, min(dy, room_down))
+    for stroke in strokes:
+        stroke.points = [(x + dx, y + dy) for x, y in stroke.points]
+
+
 def layout_table(ctx: Ctx, tbl: Table, y: float, box_l: float, box_w: float,
                  default_pt: float = 11.0) -> float:
     rows = tbl.rows
@@ -939,19 +980,23 @@ def layout_table(ctx: Ctx, tbl: Table, y: float, box_l: float, box_w: float,
     for xx in xs:
         ctx.strokes.append(Stroke([(xx, ys[0]), (xx, ys[-1])]))
 
-    # 文字
-    yy = y
-    for row_h, cell_lines in row_data:
-        x = box_l
-        for ci in range(n_cols):
-            ty = yy + pad
-            for ln in cell_lines[ci]:
+    # 表格用单独的随机序列，反复预览可复现，正文的抖动也不受影响。
+    strength = min(1.5, max(0.0, ctx.jitter_pct / 3))
+    for ri, (_, cell_lines) in enumerate(row_data):
+        for ci, lines in enumerate(cell_lines):
+            cell_start = len(ctx.strokes)
+            ty = ys[ri] + pad
+            for ln in lines:
                 baseline = ty + ln["ascent"]
                 for _, c, sz, off, font in ln["items"]:
-                    draw_char(ctx, c, x + pad + ln["left"] + off, baseline, sz, font)
+                    glyph_start = len(ctx.strokes)
+                    draw_char(ctx, c, xs[ci] + pad + ln["left"] + off, baseline, sz, font)
+                    if strength and c.isdecimal():
+                        _vary_table_digit(ctx.strokes[glyph_start:], ctx._table_rng, strength, ctx.char_spacing_mm)
                 ty += ln["advance"]
-            x += col_ws[ci]
-        yy += row_h
+            if strength:
+                _offset_table_cell(ctx.strokes[cell_start:], ctx._table_rng, strength,
+                                   xs[ci], ys[ri], xs[ci + 1], ys[ri + 1])
     return ys[-1]
 
 

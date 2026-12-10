@@ -4,6 +4,7 @@ import unittest
 
 from docx import Document
 from docx.enum.style import WD_STYLE_TYPE
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from docx.shared import Mm
 
@@ -18,7 +19,7 @@ class SampleFont:
     em = 100
 
     def __contains__(self, char):
-        return char in "内观12%，∶×x（"
+        return char in "内观0125%，∶×x（"
 
     def glyph(self, char):
         width = 0 if char == "∶" else 50
@@ -116,3 +117,45 @@ class IndentationTest(unittest.TestCase):
         ctx = Ctx(SampleFont())
         layout_table(ctx, table, 0, 10, 30, default_pt=4 / PT2MM)
         self.assertAlmostEqual(ctx.strokes[-2].points[0][0], 18.8)
+
+
+class TableHandwritingTest(unittest.TestCase):
+    def test_repeated_digits_vary_inside_fixed_grid(self):
+        doc = Document()
+        table = doc.add_table(rows=4, cols=2)
+        for row in table.rows:
+            for cell, number in zip(row.cells, ("50", "100")):
+                p = cell.paragraphs[0]
+                p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                p.add_run(number)
+
+        def render(jitter):
+            ctx = Ctx(SampleFont())
+            ctx.jitter_pct = jitter
+            ctx.char_spacing_mm = 0.55
+            layout_table(ctx, table, 0, 0, 42)
+            return [stroke.points for stroke in ctx.strokes]
+
+        plain, varied = render(0), render(3)
+        self.assertEqual(varied, render(3))
+        self.assertEqual(len(plain), len(varied))
+        grid_size = 8
+        self.assertEqual(plain[:grid_size], varied[:grid_size])
+        xs = [points[0][0] for points in varied[5:8]]
+        ys = [points[0][1] for points in varied[:5]]
+        widths = []
+        offsets = []
+        for row in range(4):
+            start = grid_size + 5 * row
+            for column, digits in enumerate((varied[start:start + 2], varied[start + 2:start + 5])):
+                for stroke in digits:
+                    for x, y in stroke:
+                        self.assertGreater(x, xs[column] + 0.30)
+                        self.assertLess(x, xs[column + 1] - 0.30)
+                        self.assertGreater(y, ys[row] + 0.30)
+                        self.assertLess(y, ys[row + 1] - 0.30)
+            zero = varied[start + 1]
+            widths.append(zero[-1][0] - zero[0][0])
+            offsets.append(zero[0][1] - plain[start + 1][0][1])
+        self.assertGreater(max(widths) - min(widths), 0.10)
+        self.assertGreater(max(offsets) - min(offsets), 0.20)
