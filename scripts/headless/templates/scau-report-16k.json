@@ -7,6 +7,7 @@
   ],
   "draw_charts": true,
   "draw_images": false,
+  "with_headers": false,
   "offset_x": 0,
   "offset_y": 0,
   "font": "苏一诺",
@@ -25,6 +26,13 @@
   "punctuation_spacing_mm": 0.35,
   "tilt_x": 0.75,
   "tilt_y": 0.25,
+  "z_mesh": [
+    [0.00, 0.00, 0.00],
+    [0.00, 0.00, 0.00],
+    [0.00, 0.00, 0.00],
+    [0.10, 0.05, 0.05],
+    [0.30, 0.20, 0.10]
+  ],
   "park_x": 210,
   "park_y": 0,
   "dot_x": 20,
@@ -38,7 +46,7 @@
     "x": 25,
     "y": 32,
     "w": 150,
-    "h": 210
+    "h": 200
   },
   "slots": {
     "专业班次": {
@@ -53,10 +61,10 @@
     },
     "题目": {
       "x": 25,
-      "y": 30,
+      "y": 28.5,
       "size": 6,
       "max_w": 58,
-      "value": "stem",
+      "value": "title",
       "pages": "1",
       "enabled": true,
       "mode": "formula"

@@ -185,6 +185,26 @@ class TableLayoutTest(unittest.TestCase):
             return layout_docx(path, font, ctx, max_pages=page_limit,
                                boxes=[(10, 5, 50, height)] * page_limit, with_headers=False)
 
+    def test_long_paragraph_moves_whole_lines_inside_body(self):
+        doc = Document()
+        doc.add_paragraph("内" * 100)
+        result = self.render_docx(doc, 15)
+        self.assertFalse(result.truncated)
+        self.assertGreater(result.pages_used, 1)
+        self.assertEqual(len(result.strokes), 100)
+        self.assertTrue(all(5 <= y <= 20 for st in result.strokes for _, y in st.points))
+        first = self.render_docx(doc, 15, page_limit=1)
+        self.assertTrue(first.truncated)
+        self.assertEqual(first.strokes, result.pages[0])
+
+    def test_heading_stays_with_following_paragraph(self):
+        doc = Document()
+        doc.add_paragraph("内")
+        doc.add_paragraph("观").paragraph_format.keep_with_next = True
+        doc.add_paragraph("内观")
+        result = self.render_docx(doc, 15)
+        self.assertEqual([len(page) for page in result.pages], [1, 3])
+
     def test_table_uses_document_alignment_and_style_fallback(self):
         doc = Document()
         table = doc.add_table(rows=1, cols=2)

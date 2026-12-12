@@ -8,7 +8,7 @@
     unary:= "-" unary | atom
     atom := NUMBER | STRING | NAME | NAME "(" [expr ("," expr)*] ")" | "(" expr ")"
 
-变量（ctx）：stem 文件名(无扩展) / name 文件名(含扩展) / idx 第几份(1起)
+变量（ctx）：title 报告标题（未识别时用文件名） / stem 文件名(无扩展) / name 文件名(含扩展) / idx 第几份(1起)
             / page 文件内第几页(1起) / today YYYY-MM-DD
 函数：str int upper lower pad(n,w) replace(s,a,b) slice(s,a,b) len if(c,a,b)
 字符串用 ' 或 " 引用。空公式（全空白）→ 空字符串。
@@ -260,7 +260,7 @@ def evaluate(expr: str, ctx: dict) -> str:
 
 def make_ctx(stem: str, name: str, idx: int, page: int = 1,
              today: str | None = None) -> dict:
-    return {"stem": stem, "name": name, "idx": idx, "page": page,
+    return {"title": stem, "stem": stem, "name": name, "idx": idx, "page": page,
             "today": today if today is not None else date.today().isoformat()}
 
 

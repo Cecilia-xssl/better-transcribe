@@ -169,6 +169,7 @@ def _emit(outdir, sheets, tpl, args, cfg, single_ok: bool) -> None:
                        machine_w=tpl.paper_w, machine_h=tpl.paper_h,
                        flip_x=args.flip_x, flip_y=args.flip_y,
                        park_x=getattr(tpl, 'park_x', 180.0), park_y=getattr(tpl, 'park_y', -3.0),
+                       z_mesh=tpl.z_mesh,
                        tilt_x=getattr(tpl, 'tilt_x', 0.0), tilt_y=getattr(tpl, 'tilt_y', 0.0),
                        dot_x=getattr(tpl, 'dot_x', 20.0), dot_y=getattr(tpl, 'dot_y', 0.0))
     from gcode import pages_to_gcode

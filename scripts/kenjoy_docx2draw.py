@@ -192,6 +192,7 @@ def main() -> int:
     gcfg = GCodeConfig(feed=args.feed, z_on=args.z_on, z_off=args.z_off,
                        machine_w=page_w, machine_h=page_h,
                        park_x=pk_x, park_y=pk_y,
+                       z_mesh=td.get("z_mesh"),
                        tilt_x=float(td.get("tilt_x", 0.0)), tilt_y=float(td.get("tilt_y", 0.0)),
                        dot_x=float(td.get("dot_x", 20.0)), dot_y=float(td.get("dot_y", 0.0)))
     lines = pages_to_gcode(res.pages, gcfg)

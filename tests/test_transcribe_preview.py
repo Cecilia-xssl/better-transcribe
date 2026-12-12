@@ -70,6 +70,23 @@ def _sample_gfont(path: Path):
 
 
 class PreviewQueueTest(unittest.TestCase):
+    def test_title_must_be_printed_before_skipping_first_paragraph(self):
+        doc = Document()
+        p = doc.add_paragraph("一、实验目的")
+        tpl = kenjoy_transcribe.PaperTemplate.from_dict({
+            "paper_w": 190, "paper_h": 263, "slots": {
+                k: {"x": 25, "y": 20} for k in ("实验编号", "题目")
+            },
+        })
+        fields = {"实验编号": "实验9", "题目": "烟草的植物学形态观察"}
+        self.assertFalse(kenjoy_transcribe.title_in_header(doc, tpl, fields))
+        self.assertEqual(kenjoy_transcribe.report_title(doc, "原稿"), "原稿")
+        p.text = "实验9 烟草的植物学形态观察"
+        self.assertEqual(kenjoy_transcribe.report_title(doc, "原稿"), p.text)
+        self.assertTrue(kenjoy_transcribe.title_in_header(doc, tpl, fields))
+        tpl.slots["题目"].enabled = False
+        self.assertFalse(kenjoy_transcribe.title_in_header(doc, tpl, fields))
+
     def test_incremental_preview_keeps_same_name_files_at_their_queue_positions(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

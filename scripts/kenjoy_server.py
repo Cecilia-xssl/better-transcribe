@@ -17,6 +17,9 @@ import subprocess
 import sys
 import threading
 import time
+import tempfile
+from contextlib import nullcontext
+from kenjoy_common import atomic_write_json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -24,6 +27,12 @@ SKILL = Path(__file__).resolve().parent.parent  # 撰写系统/（本文件在 s
 SCRIPT = SKILL / "scripts" / "kenjoy_transcribe.py"
 CALIBRATE = SKILL / "scripts" / "kenjoy_calibrate.py"
 HEADLESS = SKILL / "scripts" / "headless"
+if str(HEADLESS) not in sys.path:
+    sys.path.insert(0, str(HEADLESS))
+from gcode import GCodeConfig
+
+_data_lock = threading.RLock()
+_preview_proc = None
 HTML_PATH = SKILL / "scripts" / "web" / "index.html"
 OUTBOX = Path.home() / ".KenjoyDraw" / "mimo-outbox"
 LOG_FILE = OUTBOX / "transcribe.log"
@@ -40,20 +49,27 @@ _PAGE_IMG = re.compile(r"^f\d+p\d+\.png$")
 
 # ---------- 任务控制 ----------
 
-def _spawn(args: list[str], allow_parallel: bool = False, script: Path | None = None) -> bool:
-    creationflags = subprocess.CREATE_NEW_CONSOLE if os.name == "nt" else 0
-    script = script or SCRIPT
+def _spawn(args, *, preview=False, script=None, template=None) -> bool:
+    global _preview_proc
     with _job_lock:
-        if allow_parallel:
-            # 预览/校准（dry-run 或短任务）：独立进程，不占用任务记录
-            subprocess.Popen([sys.executable, "-u", str(script)] + args,
-                             cwd=str(SKILL), creationflags=creationflags)
-            return True
-        if _job["proc"] and _job["proc"].poll() is None:
+        proc = _preview_proc if preview else _job["proc"]
+        if proc and proc.poll() is None:
             return False
-        _job["proc"] = subprocess.Popen(
-            [sys.executable, "-u", str(script)] + args,
-            cwd=str(SKILL), creationflags=creationflags)
+        if template is not None:
+            # 只在取得任务槽后发布快照，校准与真写互斥，预览不会改写机器任务。
+            tmp = OUTBOX / ("template-preview.json" if preview else "template-live.json")
+            atomic_write_json(tmp, template)
+            args = args + ["--template" if script == CALIBRATE else "--live-template", str(tmp)]
+        flags = 0
+        if os.name == "nt":
+            flags = subprocess.CREATE_NO_WINDOW if preview else subprocess.CREATE_NEW_CONSOLE
+        proc = subprocess.Popen([sys.executable, "-u", str(script or SCRIPT)] + args,
+                                cwd=str(SKILL), creationflags=flags,
+                                env={**os.environ, "PYTHONUTF8": "1"})
+        if preview:
+            _preview_proc = proc
+            return True
+        _job["proc"] = proc
         _job["cmd"] = args
         _job["started"] = time.strftime("%H:%M:%S")
         return True
@@ -98,7 +114,7 @@ def _stop_state() -> dict | None:
         return None
 
 
-TEMPLATE = SKILL / "scripts" / "headless" / "templates" / "scau-report-16k.json"
+TEMPLATE = Path(os.environ.get("KENJOY_TEMPLATE") or HEADLESS / "templates" / "scau-report-16k.json").resolve()
 
 
 def _load_template() -> dict:
@@ -109,8 +125,8 @@ def _save_template(td: dict) -> None:
     import shutil
     bak_dir = OUTBOX / "backups"
     bak_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(TEMPLATE, bak_dir / f"template-{time.strftime('%Y%m%d-%H%M%S')}.json")
-    TEMPLATE.write_text(json.dumps(td, ensure_ascii=False, indent=2), encoding="utf-8")
+    shutil.copy2(TEMPLATE, bak_dir / f"template-{time.time_ns()}.json")
+    atomic_write_json(TEMPLATE, td)
 
 
 def _valid_template(td: dict) -> str | None:
@@ -129,19 +145,20 @@ def _valid_template(td: dict) -> str | None:
         sk = td.get("skip")
         if sk is not None and not isinstance(sk, list):
             return "skip 须为字符串数组"
-        for k in ("tilt_x", "tilt_y"):
-            if td.get(k) is not None and abs(float(td[k])) > 1.0:
-                return f"{k} 立体补偿须在 ±1mm 内"
+        GCodeConfig(machine_w=float(td["paper_w"]), machine_h=float(td["paper_h"]),
+                    tilt_x=float(td.get("tilt_x", 0)), tilt_y=float(td.get("tilt_y", 0)),
+                    z_mesh=td.get("z_mesh"), z_on=float(td.get("z_on", 10)),
+                    z_off=float(td.get("z_off", 0)), dot_x=float(td.get("dot_x", 20)),
+                    dot_y=float(td.get("dot_y", 0)))
     except Exception as e:
         return f"字段校验失败: {e}"
     try:
-        sys.path.insert(0, str(HEADLESS))
         from formula import validate_slots
         err = validate_slots(td)
         if err:
             return err
-    except Exception:
-        pass
+    except Exception as exc:
+        return f"公式校验失败 {exc}"
     return None
 
 
@@ -181,13 +198,6 @@ def _task_args(body: dict) -> list[str]:
         for p in [str(x).strip() for x in parts if str(x).strip()]:
             args += ["--skip", p]
     return args
-    if body.get("name"):
-        args += ["--name", body["name"]]
-    if body.get("klass"):
-        args += ["--class", body["klass"]]
-    if body.get("date"):
-        args += ["--date", body["date"]]
-    return args
 
 
 QUEUE_FILE = OUTBOX / "queue.json"
@@ -196,8 +206,10 @@ QUEUE_FILE = OUTBOX / "queue.json"
 def _queue_load() -> list:
     try:
         q = json.loads(QUEUE_FILE.read_text(encoding="utf-8"))
-        return [x for x in q if isinstance(x, dict) and x.get("path")]
-    except Exception:
+        if not isinstance(q, list) or any(not isinstance(x, dict) or not x.get("path") for x in q):
+            raise ValueError("队列文件格式有误，已保留原文件")
+        return q
+    except FileNotFoundError:
         return []
 
 
@@ -205,11 +217,7 @@ def _queue_save(q: list, force: bool = False) -> None:
     if not force and not q and _queue_load():
         print(">> 拒绝把非空队列写空（防御：拖动竞态曾清空列表）")
         return
-    try:
-        QUEUE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        QUEUE_FILE.write_text(json.dumps(q, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass
+    atomic_write_json(QUEUE_FILE, q)
 
 
 def _queue_fill_dir(directory: str, skips: list) -> int:
@@ -380,7 +388,6 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path.startswith("/status"):
             p = _latest_preview()
             try:
-                sys.path.insert(0, str(HEADLESS))
                 import grbl as _g
                 _port = _g.resolve_port("COM5")
             except Exception as _e:
@@ -388,6 +395,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({
                 "port": _port,
                 "running": _running(),
+                "preview_code": _preview_proc.poll() if _preview_proc else 0,
                 "cmd": " ".join(_job.get("cmd") or []),
                 "started": _job.get("started"),
                 "log": _log_tail(),
@@ -403,12 +411,15 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     m = json.loads((pd / "manifest.json").read_text(encoding="utf-8"))
                     files = m.get("files") or []
-                    ts = int((pd / "manifest.json").stat().st_mtime)
+                    ts = (pd / "manifest.json").stat().st_mtime_ns // 1000
                 except Exception:
                     files = []
             self._json({"files": files, "ts": ts})
         elif self.path.startswith("/api/queue"):
-            self._json({"files": _queue_load()})
+            try:
+                self._json({"files": _queue_load()})
+            except (OSError, ValueError) as exc:
+                self._json({"ok": False, "err": f"读取队列失败 {exc}"}, 500)
         elif self.path.startswith("/api/template"):
             self._json(_load_template())
         elif self.path.startswith("/page.png"):
@@ -443,14 +454,23 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
 
     def do_POST(self):
-        length = int(self.headers.get("Content-Length") or 0)
         try:
-            body = json.loads(self.rfile.read(length) or b"{}") if length else {}
-        except Exception:
-            body = {}
-        op = self.path.strip("/").split("/")[-1]
+            if self.headers.get_content_type() != "application/json":
+                raise ValueError("请提交 JSON")
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0:
+                raise ValueError("请求体为空")
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError("请求体必须为对象")
+            op = self.path.strip("/").split("/")[-1]
+            locked = op.startswith(("queue-", "save-")) or op in ("start", "resume", "preview")
+            with _data_lock if locked else nullcontext():
+                self._post(op, body)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            self._json({"ok": False, "err": str(exc)[:200]}, 400)
 
-        sys.path.insert(0, str(HEADLESS))
+    def _post(self, op, body):
         import grbl
 
         if op in ("start", "resume", "preview"):
@@ -477,18 +497,14 @@ class Handler(BaseHTTPRequestHandler):
                     args += ["--merge-manifest"]
                 args += _prev_out
             # 实时模板：表单当前值写 template-live，预览/运行所见即所得
-            if isinstance(body.get("tpl"), dict):
+            if body.get("tpl") is not None:
                 err = _valid_template(body["tpl"])
                 if err:
                     self._json({"ok": False, "err": err})
                     return
-                try:
-                    tmp = OUTBOX / "template-live.json"
-                    tmp.parent.mkdir(parents=True, exist_ok=True)
-                    tmp.write_text(json.dumps(body["tpl"], ensure_ascii=False), encoding="utf-8")
-                    args += ["--live-template", str(tmp)]
-                except Exception:
-                    pass
+            for key, flag in (("name", "--name"), ("klass", "--class"), ("date", "--date")):
+                if key in body:
+                    args += [flag, str(body[key])]
             if op == "resume":
                 args.append("--resume")
             if body.get("from_report"):
@@ -504,34 +520,34 @@ class Handler(BaseHTTPRequestHandler):
                 args.append("--preview-fast")   # 预览快速：限页+跳 G-code
             else:
                 args.append("--auto-confirm")
-            ok = _spawn(args, allow_parallel=(op == "preview"))
-            self._json({"ok": ok, "err": None if ok else "任务已在运行"})
+            ok = _spawn(args, preview=(op == "preview"), template=body.get("tpl") or _load_template())
+            self._json({"ok": ok, "busy": not ok, "err": None if ok else "任务已在运行"})
         elif op == "calibrate":
             mode = body.get("mode", "marks")
-            if mode not in ("marks", "dot", "frame"):
+            if mode not in ("marks", "dot", "frame", "mesh"):
                 self._json({"ok": False, "err": "bad mode"}, 400)
                 return
             cargs = ["--" + mode, "--send", "--yes"]
-            tpl = body.get("tpl")
+            tpl = body.get("tpl") or _load_template()
             if tpl:
                 err = _valid_template(tpl)
                 if err:
                     self._json({"ok": False, "err": err})
                     return
-                tmp = OUTBOX / "template-live.json"
-                tmp.parent.mkdir(parents=True, exist_ok=True)
-                tmp.write_text(json.dumps(tpl, ensure_ascii=False), encoding="utf-8")
-                cargs += ["--template", str(tmp)]
-            ok = _spawn(cargs, allow_parallel=True, script=CALIBRATE)
-            self._json({"ok": ok})
+            ok = _spawn(cargs, script=CALIBRATE, template=tpl)
+            self._json({"ok": ok, "err": None if ok else "机器任务已在运行"})
         elif op == "test-slot":
             x, y = body.get("x"), body.get("y")
             if x is None or y is None:
                 self._json({"ok": False, "err": "缺少 x/y"}, 400)
                 return
             sargs = ["--slot-test", str(x), str(y), str(body.get("max_w", 20)), "--send", "--yes"]
-            ok = _spawn(sargs, allow_parallel=True, script=CALIBRATE)
-            self._json({"ok": ok})
+            tpl = body.get("tpl") or _load_template()
+            err = _valid_template(tpl)
+            if err:
+                raise ValueError(err)
+            ok = _spawn(sargs, script=CALIBRATE, template=tpl)
+            self._json({"ok": ok, "err": None if ok else "机器任务已在运行"})
         elif op == "locate":
             # 浏览器选文件夹拿不到绝对路径：按 名称+文件名+大小 在常用根下定位真实目录
             hits = _locate_dir(str(body.get("folder") or ""),
@@ -544,20 +560,20 @@ class Handler(BaseHTTPRequestHandler):
         elif op == "import-files":
             folder = re.sub(r"[^\w\u4e00-\u9fff.-]", "_", str(body.get("folder") or "imported"))[:80]
             fs = body.get("files") or []
-            dest = OUTBOX / "import" / folder
             written: list = []
             try:
-                if dest.exists():
-                    import shutil
-                    shutil.rmtree(dest)
-                dest.mkdir(parents=True)
+                root = OUTBOX / "import"
+                root.mkdir(parents=True, exist_ok=True)
+                dest = Path(tempfile.mkdtemp(prefix=folder.strip(". ") + "-", dir=root))
                 n = 0
                 for f in fs:
                     name = Path(str(f.get("name") or "")).name  # 防路径穿越
                     if not name.lower().endswith((".docx", ".doc", ".pdf", ".xlsx", ".xlsm", ".xmind",
                                                   ".musicxml", ".mxl", ".xml", ".md", ".markdown", ".txt")):
                         continue
-                    (dest / name).write_bytes(base64.b64decode(f.get("data") or ""))
+                    if (dest / name).exists():
+                        raise ValueError("同批文件重名，请分批导入")
+                    (dest / name).write_bytes(base64.b64decode(f.get("data") or "", validate=True))
                     written.append(str(dest / name))
                     n += 1
             except Exception as e:
@@ -619,8 +635,6 @@ class Handler(BaseHTTPRequestHandler):
         elif op == "font-preview":
             try:
                 import io as _io3
-                import sys as _sys3
-                _sys3.path.insert(0, str(HEADLESS))
                 import kenjoy_common as _kc3
                 from gfont import GFont as _GF
                 from layout import Ctx as _Cx, draw_char as _dc
@@ -701,12 +715,15 @@ class Handler(BaseHTTPRequestHandler):
             lib.mkdir(parents=True, exist_ok=True)
             # 当前表单数据（临时模板）入库——与主页「保存设计」同源，不读旧盘
             src = body.get("tpl") if isinstance(body.get("tpl"), dict) else _load_template()
-            (lib / (name + ".json")).write_text(json.dumps(src, ensure_ascii=False, indent=2), encoding="utf-8")
+            err = _valid_template(src)
+            if err:
+                raise ValueError(err)
+            atomic_write_json(lib / (name + ".json"), src)
             self._json({"ok": True, "name": name})
         elif op == "queue-reorder":
             order = [str(p) for p in (body.get("paths") or []) if p]
             q = _queue_load()
-            if len(order) < len(q):
+            if len(order) != len(q) or set(order) != {x["path"] for x in q}:
                 # 传入不完整清单（DOM 中途重建/丢项）——拒绝，防队列被裁空
                 self._json({"ok": False, "err": "order 不完整，已忽略"})
                 return
@@ -744,8 +761,6 @@ class Handler(BaseHTTPRequestHandler):
                     _doc.close()
                 elif ext in ("doc", "docx"):
                     # doc/docx：排版渲染各页墨迹图（检测器与扫描图同一套）
-                    import sys as _sys
-                    _sys.path.insert(0, str(HEADLESS))
                     import kenjoy_common as _kc
                     from layout import Ctx as _Ctx, layout_docx as _ld
                     import gfont as _gf
@@ -844,7 +859,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "err": str(e)[:200]})
         elif op == "save-machine":
             # 机器预设失焦确认后自动保存：只并入机器键，不覆盖表单里未保存的设计改动
-            keys = ("offset_x", "offset_y", "tilt_x", "tilt_y", "park_x", "park_y",
+            keys = ("offset_x", "offset_y", "tilt_x", "tilt_y", "z_mesh", "park_x", "park_y",
                     "dot_x", "dot_y", "z_on", "z_off", "feed", "travel", "verify_dot")
             try:
                 td = _load_template()
@@ -862,7 +877,7 @@ class Handler(BaseHTTPRequestHandler):
         elif op == "save-offset":
             ox, oy = body.get("ox") or "0", body.get("oy") or "0"
             r = subprocess.run([sys.executable, "-u", str(CALIBRATE),
-                                "--set-offset", str(ox), str(oy)],
+                                "--template", str(TEMPLATE), "--set-offset", str(ox), str(oy)],
                                capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=30)
             self._json({"ok": r.returncode == 0, "err": r.stderr.strip()[:200] or None})

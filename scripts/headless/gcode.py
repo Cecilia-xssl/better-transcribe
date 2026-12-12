@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 
 from layout import Stroke
 
@@ -38,6 +39,49 @@ class GCodeConfig:
     tilt_y: float = 0.0         # 立体补偿：下缘落笔修正 mm（+ 加深 / − 变浅）
     dot_x: float | None = None  # 触纸预热点（纸上定位轻点位）；None=退化为空中预热
     dot_y: float | None = None
+    z_mesh: list[list[float]] | None = None  # 五行三列，叠加于倾斜平面的局部修正
+
+    def __post_init__(self):
+        if not all(isfinite(n) and n > 0 for n in (self.machine_w, self.machine_h)):
+            raise ValueError("纸张尺寸必须是正数")
+        low, high = compensation_range(self.tilt_x, self.tilt_y, self.z_mesh)
+        if self.use_z:
+            if not (-2 <= self.z_off + low < self.z_on + low and self.z_on + high <= 15):
+                raise ValueError("补偿后 Z 超出 -2 至 15 mm 或抬笔净空不足")
+            if self.dot_x is not None and self.dot_y is not None:
+                if self.z_on + self.correction(self.dot_x, self.dot_y) + 0.35 > 15:
+                    raise ValueError("定位点预热深度超过 15 mm")
+
+    def correction(self, x: float, y: float) -> float:
+        """纸面坐标，超出边缘时采用最近的边界值，不外推。"""
+        u = min(1., max(0., x / self.machine_w))
+        v = min(1., max(0., y / self.machine_h))
+        plane = self.tilt_x * u + self.tilt_y * v
+        if not self.z_mesh:
+            return plane
+        col, row = min(1, int(u * 2)), min(3, int(v * 4))
+        dx, dy = u * 2 - col, v * 4 - row
+        a, b = self.z_mesh[row], self.z_mesh[row + 1]
+        top = a[col] + dx * (a[col + 1] - a[col])
+        bottom = b[col] + dx * (b[col + 1] - b[col])
+        return plane + top + dy * (bottom - top)
+
+
+def compensation_range(tx, ty, mesh):
+    """双线性曲面在每格的极值必在角点，包括纸面内部的节点。"""
+    if mesh is None:
+        mesh = [[0.] * 3 for _ in range(5)]
+    if not isinstance(mesh, list) or len(mesh) != 5 or not all(
+            isinstance(row, list) and len(row) == 3 for row in mesh):
+        raise ValueError("高度网格须为 5 行 3 列")
+    values = [tx, ty, *(z for row in mesh for z in row)]
+    if any(type(z) not in (int, float) or not -2 <= z <= 2 for z in values):
+        raise ValueError("高度补偿须为 ±2 mm 内的有限数")
+    nodes = [z + tx * i / 2 + ty * j / 4
+             for j, row in enumerate(mesh) for i, z in enumerate(row)]
+    if min(nodes) < -2 or max(nodes) > 2:
+        raise ValueError("倾斜与网格叠加后须在 ±2 mm 内")
+    return min(nodes), max(nodes)
 
 
 def to_machine(x: float, y: float, cfg: GCodeConfig) -> tuple[float, float]:
@@ -53,7 +97,7 @@ def safe_lift_z(cfg: GCodeConfig) -> float:
     拖出轨迹线（补偿差 ≥ 抬笔行程即触纸）。取补偿最小值（全平面触纸最浅面）
     统一抬笔：任意方向平移净空恒 = 抬笔行程 + 补偿差 ≥ 抬笔行程，双向安全。
     """
-    comp_min = min(0.0, cfg.tilt_x, cfg.tilt_y, cfg.tilt_x + cfg.tilt_y)
+    comp_min = min(0., compensation_range(cfg.tilt_x, cfg.tilt_y, cfg.z_mesh)[0])
     return cfg.z_off + comp_min
 
 
@@ -65,20 +109,41 @@ def strokes_to_gcode(strokes: list[Stroke], cfg: GCodeConfig | None = None,
     out.append("G21")           # mm
     out.append("G90")           # 绝对坐标
 
-    # 立体补偿基准：纸区在机器坐标的范围（左上→右下归一 0..1）
-    _p0 = to_machine(0.0, 0.0, cfg)
-    _p1 = to_machine(cfg.machine_w, cfg.machine_h, cfg)
-    _xs = sorted((_p0[0], _p1[0]))
-    _ys = sorted((_p0[1], _p1[1]))
-    cur_x, cur_y = cfg.park_x, cfg.park_y  # 当前机器位置（Z 补偿采样点）
+    cur_x, cur_y = cfg.park_x, cfg.park_y
 
     def z_comp(mx: float, my: float) -> float:
-        """平面倾斜补偿：tilt_x=右缘修正、tilt_y=下缘修正（+ = 该侧落笔加深）。"""
-        if not (cfg.tilt_x or cfg.tilt_y):
-            return 0.0
-        u = (mx - _xs[0]) / (_xs[1] - _xs[0]) if _xs[1] > _xs[0] else 0.0
-        v = (my - _ys[0]) / (_ys[1] - _ys[0]) if _ys[1] > _ys[0] else 0.0
-        return cfg.tilt_x * min(max(u, 0.0), 1.0) + cfg.tilt_y * min(max(v, 0.0), 1.0)
+        x, y = mx - cfg.origin[0], my - cfg.origin[1]
+        return cfg.correction(cfg.machine_w - x if cfg.flip_x else x,
+                              cfg.machine_h - y if cfg.flip_y else y)
+
+    # 在网格边界切分长线。格内斜线上的双线性高度是二次函数，
+    # 中点与弦的偏差即本段最大误差，超过 0.01 mm 时二分。
+    def crossing(start, end, cuts):
+        if abs(end - start) < 1e-8:
+            return None
+        for cut in cuts:
+            t = (cut - start) / (end - start)
+            if 1e-7 < t < 1 - 1e-7:
+                return t
+        return None
+
+    nx, ny = (2, 4) if cfg.z_mesh else (1, 1)
+    xs = [cfg.origin[0] + cfg.machine_w * i / nx for i in range(nx + 1)]
+    ys = [cfg.origin[1] + cfg.machine_h * i / ny for i in range(ny + 1)]
+
+    def trace(x, y, z, ex, ey, ez):
+        cut = crossing(x, ex, xs) or crossing(y, ey, ys)
+        if cut or cfg.z_mesh:
+            t = cut or 0.5
+            sx, sy = x + (ex - x) * t, y + (ey - y) * t
+            sz = z_comp(sx, sy)
+            if cut or abs(sz - (z + ez) / 2) > 0.01:
+                trace(x, y, z, sx, sy, sz)
+                trace(sx, sy, sz, ex, ey, ez)
+                return
+        end_z = f"{cfg.z_on + ez:.2f}"
+        extra = f" Z{end_z}" if end_z != f"{cfg.z_on + z:.2f}" else ""
+        out.append(f"G1 X{ex:.2f} Y{ey:.2f}{extra}")
 
     # 全平面安全抬笔：抬笔用统一高度（不按位置补偿），落笔仍按位置补偿
     z_lift = safe_lift_z(cfg)
@@ -166,11 +231,15 @@ def strokes_to_gcode(strokes: list[Stroke], cfg: GCodeConfig | None = None,
                     run = 0.0
                     continue
                 step = min(remain, MAX_CONTACT_MM - run)
+                prev_x, prev_y = cur_x, cur_y
                 cur_x += ux * step
                 cur_y += uy * step
                 remain -= step
                 run += step
-                out.append(f"G1 X{cur_x:.2f} Y{cur_y:.2f}")
+                if cfg.use_z and (cfg.z_mesh or cfg.tilt_x or cfg.tilt_y):
+                    trace(prev_x, prev_y, z_comp(prev_x, prev_y), cur_x, cur_y, z_comp(cur_x, cur_y))
+                else:
+                    out.append(f"G1 X{cur_x:.2f} Y{cur_y:.2f}")
             last_mx, last_my = mx, my
 
     if down:

@@ -44,6 +44,7 @@ def load_template(name: str) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description="校准定位")
     ap.add_argument("--template", default="scau-report-16k.json")
+    ap.add_argument("--mesh", action="store_true", help="五行三列等高线试写，每点相同短线")
     ap.add_argument("--marks", action="store_true", help="综合校准图（点+十字+正文框）")
     ap.add_argument("--dot", action="store_true", help="仅原点定位点（纸右上角轻点）")
     ap.add_argument("--frame", action="store_true", help="仅正文框")
@@ -65,13 +66,13 @@ def main() -> int:
         tpath = TEMPLATES / (args.template + ".json")
 
     # 显示
-    if args.show or not (args.marks or args.dot or args.frame or args.slot_test or args.set_offset):
+    if args.show or not (args.mesh or args.marks or args.dot or args.frame or args.slot_test or args.set_offset):
         print(f"模板：{td.get('name', args.template)}")
         print(f"纸张：{td['paper_w']} x {td['paper_h']} mm   偏移补偿：X{td.get('offset_x', 0):+g} Y{td.get('offset_y', 0):+g}")
         print(f"正文区：{td.get('body')}")
         for k, v in td.get("slots", {}).items():
             print(f"  栏位 {k}: x={v['x']} y={v['y']} 字高={v.get('size')} 最宽={v.get('max_w')}")
-        if not (args.marks or args.dot or args.frame or args.slot_test or args.set_offset):
+        if not (args.mesh or args.marks or args.dot or args.frame or args.slot_test or args.set_offset):
             return 0
 
     # 持久化补偿
@@ -84,6 +85,14 @@ def main() -> int:
 
     # 组装标记（校准类笔画统一驻留 300ms 出墨——轻点触纸太短会写不出/偏浅）
     marks: list[Stroke] = []
+    if args.mesh:
+        w, h = float(td["paper_w"]), float(td["paper_h"])
+        if min(w, h) < 40:
+            ap.error("试写纸张过小")
+        for y in (10., h / 4, h / 2, h * 3 / 4, h - 10):
+            for x in (10., w / 2, w - 10):
+                marks.append(Stroke([(x - 4, y), (x + 4, y)]))
+                marks.append(Stroke([(x, y - 3), (x, y + 3)]))
     if args.dot or args.marks:
         _dx, _dy = float(td.get("dot_x", 20.0)), float(td.get("dot_y", 0.0))
         marks.append(Stroke([(_dx, _dy), (_dx + 0.2, _dy)], dwell_ms=300.0))  # 定位轻点（模板 dot_x/dot_y）
@@ -115,6 +124,7 @@ def main() -> int:
                        z_on=float(td.get("z_on", 10.0)), z_off=float(td.get("z_off", 0.0)),
                        machine_w=float(td["paper_w"]), machine_h=float(td["paper_h"]),
                        origin=(off_x, off_y), park_x=pk_x, park_y=pk_y,
+                       z_mesh=td.get("z_mesh"),
                        tilt_x=float(td.get("tilt_x", 0.0)), tilt_y=float(td.get("tilt_y", 0.0)),
                        dot_x=float(td.get("dot_x", 20.0)), dot_y=float(td.get("dot_y", 0.0)))
     lines = strokes_to_gcode(marks, gcfg)
@@ -126,7 +136,7 @@ def main() -> int:
     sys.path.insert(0, str(SKILL / "scripts" / "headless"))
     import grbl
     return grbl.stream(args.port, lines, dry_run=not args.send, prelude=["G21", "G90"],
-                       park=(pk_x, pk_y))
+                       park=(pk_x, pk_y), z_off=safe_lift_z(gcfg))
 
 
 if __name__ == "__main__":

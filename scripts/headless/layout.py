@@ -15,6 +15,7 @@ from pathlib import Path
 from random import Random
 
 from docx import Document
+from docx.document import Document as WordDocument
 from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
@@ -838,44 +839,47 @@ def _keep_with_next(para: Paragraph) -> bool:
     return False
 
 
+@dataclass
+class _ParagraphPlan:
+    before: float
+    after: float
+    anchors: list
+    lines: list
+    height: float
+
+
+def _plan_paragraph(ctx, para, width, default_pt, line_factor=1.6):
+    pf = para.paragraph_format
+    before = pf.space_before.pt * PT2MM if pf.space_before else 0.
+    after = pf.space_after.pt * PT2MM if pf.space_after else 0.
+    lf = pf.line_spacing if isinstance(pf.line_spacing, float) else line_factor
+    flow, anchors = _para_tokens(ctx, para, default_pt, width)
+    lines = _paragraph_lines(ctx, para, flow, width, default_pt, lf) if flow else []
+    advance = sum(ln["advance"] for ln in lines if ln["items"]) if flow else default_pt * PT2MM * lf
+    return _ParagraphPlan(before, after, anchors, lines, before + after + advance)
+
+
 def estimate_para_height(ctx: Ctx, para: Paragraph, box_w: float,
                          default_pt: float = 12.0, line_factor: float = 1.6) -> float:
-    """预估段落高度（用于整段翻页，防段落跨页被裁）。"""
-    pf = para.paragraph_format
-    sb = (pf.space_before.pt * PT2MM if pf.space_before else 0.0)
-    sa = (pf.space_after.pt * PT2MM if pf.space_after else 0.0)
-    if pf.line_spacing is not None:
-        lf = pf.line_spacing if isinstance(pf.line_spacing, float) else 1.6
-    else:
-        lf = line_factor
-    flow, _ = _para_tokens(ctx, para, default_pt, box_w)
-    if not flow:
-        return default_pt * PT2MM * lf + sb + sa
-    lines = _paragraph_lines(ctx, para, flow, box_w, default_pt, lf)
-    return sb + sa + sum(ln["advance"] for ln in lines if ln["items"])
+    return _plan_paragraph(ctx, para, box_w, default_pt, line_factor).height
 
 
 def layout_paragraph(ctx: Ctx, para: Paragraph, y: float, box_l: float, box_w: float,
-                     default_pt: float = 12.0, line_factor: float = 1.6) -> float:
-    """排一个段落，返回 y 光标（mm）。文本/图片/形状/公式混排；锚定浮动按绝对坐标画。"""
-    pf = para.paragraph_format
-    space_before = (pf.space_before.pt * PT2MM if pf.space_before else 0.0)
-    space_after = (pf.space_after.pt * PT2MM if pf.space_after else 0.0)
-    if pf.line_spacing is not None:
-        lf = pf.line_spacing if isinstance(pf.line_spacing, float) else 1.6
-    else:
-        lf = line_factor
-
-    flow, anchors = _para_tokens(ctx, para, default_pt, box_w)
+                     default_pt: float = 12.0, line_factor: float = 1.6,
+                     place_line=None, plan=None) -> float:
+    """测量与绘制共享换行、图片和字体选择，避免重复解析。"""
+    plan = plan or _plan_paragraph(ctx, para, box_w, default_pt, line_factor)
+    anchors = plan.anchors
     for _, a in anchors:
         _draw_atom(ctx, a, a.get("x", box_l), a.get("y", y) + a.get("ascent", a["h"]))
-    if not flow:
-        return y + default_pt * PT2MM * lf + space_before + space_after
+    if not plan.lines:
+        return y + plan.height
 
-    y += space_before
-    for ln in _paragraph_lines(ctx, para, flow, box_w, default_pt, lf):
+    y += plan.before
+    for ln in plan.lines:
         if not ln["items"]:
             continue
+        start = len(ctx.strokes)
         x0 = box_l + ln["left"]
         baseline = y + ln["ascent"]
         for it in ln["items"]:
@@ -883,8 +887,13 @@ def layout_paragraph(ctx: Ctx, para: Paragraph, y: float, box_l: float, box_w: f
                 draw_char(ctx, it[1], x0 + it[3], baseline, it[2], it[4] if len(it) > 4 else None)
             else:
                 _draw_atom(ctx, it[1], x0 + it[3], baseline)
+        if place_line:
+            placed = place_line(start, box_l, y, ln["advance"])
+            if placed is None:
+                return y
+            y = placed
         y += ln["advance"]
-    return y + space_after
+    return y + plan.after
 
 
 # ---------- 表格 ----------
@@ -1176,7 +1185,7 @@ def _draw_hf(ctx: Ctx, box: tuple[float, float, float, float],
         _draw_centered(ctx, ftxt.replace(_PAGE_FIELD, str(page_no)), cx, baseline, 3.2)
 
 
-def layout_docx(docx_path: str | Path, font: GFont, ctx: Ctx | None = None,
+def layout_docx(docx_path: str | Path | WordDocument, font: GFont, ctx: Ctx | None = None,
                 potrace_exe: Path | None = None, max_pages: int = 1,
                 boxes: list[tuple[float, float, float, float]] | None = None,
                 skip_first_para: bool = False, with_headers: bool = True,
@@ -1186,7 +1195,7 @@ def layout_docx(docx_path: str | Path, font: GFont, ctx: Ctx | None = None,
     第 1 区域（如表纸正文区）写满后进入下一区域（换纸页），页与页之间由调用方插换纸暂停。
     """
     ctx = ctx or Ctx(font)
-    doc = Document(str(docx_path))
+    doc = docx_path if isinstance(docx_path, WordDocument) else Document(str(docx_path))
     if boxes is None:
         boxes = [(ctx.ml, ctx.mt, ctx.content_w, ctx.page_h - ctx.mt - ctx.mb)]
     boxes = list(boxes)[:max_pages]
@@ -1216,6 +1225,32 @@ def layout_docx(docx_path: str | Path, font: GFont, ctx: Ctx | None = None,
             _draw_hf(ctx, boxes[page_no], htxt, ftxt, page_no + 1)
         return False
 
+    def place_line(start, left, top, advance):
+        """整行移至下一页，保留已选字形和随机笔迹，绝不在红线处切字。"""
+        nonlocal truncated
+        line = ctx.strokes[start:]
+        ink_end = max((py for st in line for _, py in st.points), default=top)
+        if max(top + advance, ink_end) <= by + bh + 1e-8:
+            if left != bx:
+                for st in line:
+                    st.points = [(x + bx - left, py) for x, py in st.points]
+            return top
+        if ink_end <= by + bh and top <= by:
+            return top  # 只有行后空白超界
+        del ctx.strokes[start:]
+        if ink_end - top > bh and top <= by:
+            truncated = True
+            return None
+        if overflow(force=True):
+            return None
+        if ink_end - top > bh:
+            truncated = True
+            return None
+        for st in line:
+            st.points = [(x + bx - left, py + by - top) for x, py in st.points]
+        ctx.strokes.extend(line)
+        return by
+
     pending_table = None
 
     def table_plan(element):
@@ -1224,6 +1259,7 @@ def layout_docx(docx_path: str | Path, font: GFont, ctx: Ctx | None = None,
             pending_table = element, (bx, bw), _measure_table(ctx, Table(element, doc), bx, bw, default_pt)
         return pending_table[2]
 
+    pending_para = None
     para_seen = 0
     caption_table = None
     for child in doc.element.body.iterchildren():
@@ -1236,9 +1272,19 @@ def layout_docx(docx_path: str | Path, font: GFont, ctx: Ctx | None = None,
                 continue  # 跳过首段（标题，表头题目栏已写）
             para_seen += 1
             caption_table = None
-            est = estimate_para_height(ctx, para, bw, default_pt=default_pt)
+            if pending_para and pending_para[0] is child and pending_para[1] == bw:
+                current = pending_para[2]
+            else:
+                current = _plan_paragraph(ctx, para, bw, default_pt)
+            pending_para = None
+            est = current.height
             need = est
             following = child.getnext()
+            if following is not None and following.tag == qn("w:p") and _keep_with_next(para):
+                upcoming = _plan_paragraph(ctx, Paragraph(following, doc), bw, default_pt)
+                pending_para = following, bw, upcoming
+                if est + upcoming.height <= bh:
+                    need += upcoming.height
             if following is not None and following.tag == qn("w:tbl") and _keep_with_next(para):
                 plan = table_plan(following)
                 if plan.breaks:
@@ -1247,9 +1293,14 @@ def layout_docx(docx_path: str | Path, font: GFont, ctx: Ctx | None = None,
                     if first_rows <= bh:
                         need = full if full <= bh else first_rows
                         caption_table = following
-            if y + need > by + bh and y > by and overflow(force=True):
-                break
-            y = layout_paragraph(ctx, para, y, bx, bw, default_pt=default_pt)
+            if need <= bh and y + need > by + bh and y > by:
+                old_width = bw
+                if overflow(force=True):
+                    break
+                if old_width != bw:
+                    current = _plan_paragraph(ctx, para, bw, default_pt)
+            y = layout_paragraph(ctx, para, y, bx, bw, default_pt=default_pt,
+                                 place_line=place_line, plan=current)
         elif child.tag == qn("w:tbl"):
             start = 0
             while not truncated:

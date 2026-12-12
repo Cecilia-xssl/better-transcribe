@@ -1,4 +1,4 @@
-"""kenjoy_transcribe.py —— 批量誊抄实验报告：每份 = 表头栏位 + 正文（跳过标题段）。
+"""kenjoy_transcribe.py —— 批量誊抄实验报告：每份 = 表头栏位 + 正文（仅跳过已写入表头的标题段）。
 
 页面构成：第 1 页 = 表纸（表头 y≈17-30 + 正文区 y40-225），续页 = 换纸整页。
 页间流程：停右下角 → 电机松开 → 换纸（不要移动笔架）→ 按回车继续。
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -20,10 +21,10 @@ SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "scripts" / "headless"))
 
 import kenjoy_common as kc  # noqa: E402
-from gcode import GCodeConfig, strokes_to_gcode, safe_lift_z  # noqa: E402
+from gcode import GCodeConfig, strokes_to_gcode, safe_lift_z, compensation_range  # noqa: E402
 from gfont import GFont  # noqa: E402
 from layout import Ctx, Stroke, layout_docx  # noqa: E402
-from template import PaperTemplate, fill_sheet  # noqa: E402
+from template import PaperTemplate, fill_sheet, pages_match  # noqa: E402
 import formula as fx  # noqa: E402
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "scripts" / "headless" / "templates"
@@ -106,6 +107,29 @@ def enrich_stop_state(full_pages, full_labels, full_meta,
         pass
 
 
+def report_title(doc, stem):
+    """只将明确的报告标题注入公式，普通正文和章节标题均保留。"""
+    if doc is not None and doc.paragraphs:
+        first = doc.paragraphs[0]
+        text = first.text.strip()
+        if text and (first.style.style_id == "Title" or text == stem or
+                     re.match(r"^实验[一二三四五六七八九十\d]+[\s、：:._-]", text)):
+            return text
+    return stem
+
+
+def title_in_header(doc, tpl, fields):
+    if doc is None or not doc.paragraphs:
+        return False
+    first = doc.paragraphs[0]
+    if first._p.xpath(".//w:drawing|.//w:pict|.//w:object|.//m:oMath"):
+        return False
+    title = re.sub(r"\s+", "", first.text)
+    printed = "".join(str(fields.get(key, "")) for key in ("实验编号", "题目")
+                      if key in tpl.slots and tpl.slots[key].enabled and pages_match(tpl.slots[key].pages, 1))
+    return bool(title) and title == re.sub(r"\s+", "", printed)
+
+
 def main() -> int:
     cfg = kc.load_config()
     ap = argparse.ArgumentParser(description="批量誊抄实验报告")
@@ -129,9 +153,9 @@ def main() -> int:
     ap.add_argument("--z-on", type=float, dest="z_on", default=None, help="落笔 Z mm（默认取模板）")
     ap.add_argument("--z-off", type=float, dest="z_off", default=None, help="抬笔 Z mm（默认取模板）")
     ap.add_argument("--tilt-x", type=float, dest="tilt_x", default=None,
-                    help="立体补偿：右缘落笔修正 mm ±1（默认取模板）")
+                    help="立体补偿：右缘落笔修正 mm ±2（含网格合计，默认取模板）")
     ap.add_argument("--tilt-y", type=float, dest="tilt_y", default=None,
-                    help="立体补偿：下缘落笔修正 mm ±1（默认取模板）")
+                    help="立体补偿：下缘落笔修正 mm ±2（含网格合计，默认取模板）")
     ap.add_argument("--port", default="COM5")
     ap.add_argument("--offset-x", type=float, default=None,
                     help="整体 X 偏移补偿 mm（默认取模板 offset_x；L 顶点偏右时用负值）")
@@ -157,9 +181,11 @@ def main() -> int:
     ap.add_argument("--live-template", default="",
                     help="实时模板 JSON（覆盖「默认」模板——预览所见即所得）")
     ap.add_argument("--preview-fast", action="store_true",
-                    help="预览快速模式：每文件只排前 3 页、跳过 G-code 生成")
+                    help="预览快速模式：按指定页数排版，跳过 G-code 生成")
     ap.add_argument("--out")
     args = ap.parse_args()
+    if args.pages_per_report < 1:
+        ap.error("每份报告至少需要一页")
 
     # 模板与字库（默认模板=机器参数/纸张基准；逐文件可换模板库里的其他模板）
     TPL_LIB = Path.home() / ".KenjoyDraw" / "mimo-outbox" / "templates"
@@ -180,15 +206,12 @@ def main() -> int:
     if err:
         print(err, file=sys.stderr)
         return 2
-    tpl = PaperTemplate.from_dict(td)
+    machine = td
     # 整体偏移补偿：命令行 > 模板 offset_x/offset_y（试写标定值，已固化）
     off_x = args.offset_x if args.offset_x is not None else float(td.get("offset_x", 0.0))
     off_y = args.offset_y if args.offset_y is not None else float(td.get("offset_y", 0.0))
     pk_x = float(td.get("park_x", off_x))   # 停靠位置（机器坐标，可自定义）
     pk_y = float(td.get("park_y", off_y))
-    body_box = td["body"]
-    boxes = [(float(body_box["x"]), float(body_box["y"]), float(body_box["w"]), float(body_box["h"]))] * args.pages_per_report
-
     font_name = args.font or str(td.get("font") or "") or cfg.get("default_font") or ""
     font_path = kc.find_font(font_name, cfg)
     if not font_path:
@@ -229,13 +252,6 @@ def main() -> int:
         _fb_cache[raw] = fb
         print(f"  缺字兜底字库：{Path(p).name}")
         return fb
-
-    ctx = Ctx(font, page_w=tpl.paper_w, page_h=tpl.paper_h,
-              margin_l=0, margin_r=0, margin_t=0, margin_b=0)
-    ctx.jitter_pct = args.jitter
-    ctx.draw_charts = bool(td.get("draw_charts", True))  # 图表/CAD/SVG 描摹
-    ctx.draw_images = bool(td.get("draw_images", True))  # 照片素描描摹
-    ctx.fallback = fallback_gfont(td)
 
     # 报告清单：显式 --file（按给定顺序，不受跳过过滤）优先；否则扫描目录
     if args.file:
@@ -297,13 +313,15 @@ def main() -> int:
     page_meta = []    # 每页 (报告序号, 报告内页号)，手动定位用
     rendered = []  # (队列序号, 源路径, 页列表, 纸宽, 纸高)
     print(f"共 {len(reports)} 份报告，默认字库 {font_path.name}（各文件可按模板覆盖），抖动 {args.jitter}\n")
+    truncated_files = set()
+    _tpl_names = ([x.strip() for x in args.tpl_list.split(",")] if args.tpl_list
+                  else [""] * len(reports))
     for ri, rp0 in enumerate(reports, 1):
         # 逐文件模板：空=照抄（无栏位表头，内容铺满纸面）
-        _tpl_names = [x.strip() for x in (args.tpl_list or "").split(",")]
         tname = _tpl_names[ri - 1] if ri - 1 < len(_tpl_names) else "默认"
         copy_mode = (tname == "")
         if copy_mode:
-            td_i = json.loads(tpath.read_text(encoding="utf-8"))
+            td_i = machine
             tpl_i = PaperTemplate.from_dict(td_i)
             _pw, _ph = float(td_i.get("paper_w", 190.0)), float(td_i.get("paper_h", 263.0))
             boxes = [(5.0, 5.0, _pw - 10.0, _ph - 10.0)] * args.pages_per_report
@@ -344,10 +362,16 @@ def main() -> int:
 
         try:
             rp = kc.ensure_docx(rp0)   # .doc/.pdf 自动转 .docx
+            doc = None
+            if rp0.suffix.lower() not in (".musicxml", ".mxl", ".xml", ".xmind"):
+                from docx import Document
+                doc = Document(str(rp))
         except Exception as e:
             print(f"转换失败 {rp0.name}：{e}（跳过，继续下一份）", file=sys.stderr)
             continue
-        fctx = fx.make_ctx(stem=rp0.stem, name=rp0.name, idx=ri)
+        fctx = fx.make_ctx(stem=rp0.stem, name=rp0.name, idx=_idx_of[ri - 1])
+
+        fctx["title"] = report_title(doc, rp0.stem)
 
         def build_fields(page_no: int) -> dict:
             f = fx.resolve_slots(td, fctx, page_no)  # text=字面 / formula=公式按页求值
@@ -395,6 +419,8 @@ def main() -> int:
                 page_labels.append(f"{ri}/{len(reports)} {rp0.stem[:18]} 第{pi}页")
                 page_meta.append((ri, pi))
             rendered.append((_idx_of[ri - 1], rp0, score_pages, tpl.paper_w, tpl.paper_h))
+            if truncated:
+                truncated_files.add(_idx_of[ri - 1])
             extra = " ⚠内容超页已截断" if truncated else ""
             print(f"  {ri}. {rp0.stem} → {len(score_pages)} 页（乐谱），笔画 {len(ctx_r.strokes)}{extra}")
             continue
@@ -420,9 +446,10 @@ def main() -> int:
             heads = ({pn: [] for pn in range(1, args.pages_per_report + 1)} if copy_mode else
                      {pn: fill_sheet(tpl, ctx_r, build_fields(pn), jitter=args.jitter, page_no=pn)
                       for pn in range(1, args.pages_per_report + 1)})
-            r = layout_docx(rp, font, ctx_r, potrace_exe=None,
+            r = layout_docx(doc, font, ctx_r, potrace_exe=None,
                             max_pages=args.pages_per_report, boxes=boxes,
-                            skip_first_para=not copy_mode,
+                            skip_first_para=not copy_mode and title_in_header(doc, tpl, used_fields),
+                            with_headers=copy_mode or td.get("with_headers", True),
                             default_pt=float(td.get("body_pt", 11.0)))
             return heads, r
 
@@ -469,6 +496,8 @@ def main() -> int:
             batch_pages.append(p)
             page_labels.append(f"{ri}/{len(reports)} {rp0.stem[:18]} 第{pi + 1}页")
             page_meta.append((ri, pi + 1))
+        if res.truncated:
+            truncated_files.add(_idx_of[ri - 1])
         extra = " ⚠内容超页已截断" if res.truncated else ""
         imgs = len([m for m in res.missing if m.startswith("[")])
         blanks = f"，图片留白 {imgs} 处" if imgs else ""
@@ -504,7 +533,8 @@ def main() -> int:
                     marks.append(0.0)
             ymarks.append(marks)
         manifest_files.append({"idx": ri2, "name": rp0.stem, "source": str(rp0),
-                               "page_count": len(rpages), "ymarks": ymarks})
+                               "page_count": len(rpages), "ymarks": ymarks,
+                               "truncated": ri2 in truncated_files})
     from datetime import datetime, timezone
     manifest_path = pages_dir / "manifest.json"
     previous_files = []
@@ -583,6 +613,8 @@ def main() -> int:
         page_labels = page_labels[pi:]
         page_meta = page_meta[pi:]
         total = len(batch_pages)  # 裁剪后重算（否则 final 判断错、换纸标签越界）
+    # 机器参数取自本次机器预设，不受队尾文件的版式模板影响。
+    td = machine
     # 定位标记：原地轻点一下（0.2mm 戳点），不画线防震颤；驻留出墨（轻点太短会写不出）
     dot_x = float(td.get("dot_x", 20.0))
     dot_y = float(td.get("dot_y", 0.0))
@@ -598,20 +630,29 @@ def main() -> int:
     travel = float(td.get("travel", 5000.0))
     tilt_x = args.tilt_x if args.tilt_x is not None else float(td.get("tilt_x", 0.0))
     tilt_y = args.tilt_y if args.tilt_y is not None else float(td.get("tilt_y", 0.0))
-    tilt_x = max(-1.0, min(1.0, tilt_x))
-    tilt_y = max(-1.0, min(1.0, tilt_y))
     print(f"抬笔行程：{z_on - z_off:.1f}mm（落笔Z {z_on} / 抬笔Z {z_off}） | 速度：画线 {feed:.0f} / 空程 {travel:.0f} mm/min")
     if tilt_x or tilt_y:
         print(f"立体补偿：右缘 {tilt_x:+.2f} / 下缘 {tilt_y:+.2f} mm（+ 加深，左上为基准）")
+    if td.get("z_mesh"):
+        lo, hi = compensation_range(tilt_x, tilt_y, td["z_mesh"])
+        print(f"纸面等高线：总修正 {lo:+.2f} 至 {hi:+.2f} mm，书写 Z {z_on+lo:.2f} 至 {z_on+hi:.2f} mm")
     if args.preview_fast:
         print('（预览快速模式：跳过 G-code 生成）')
         return 0
-    gcfg = GCodeConfig(feed=feed, travel=travel, z_on=z_on, z_off=z_off,
-                       machine_w=tpl.paper_w, machine_h=tpl.paper_h,
-                       origin=(off_x, off_y), park_x=pk_x, park_y=pk_y,
-                       tilt_x=tilt_x, tilt_y=tilt_y,
-                       dot_x=dot_x, dot_y=dot_y)
+    if truncated_files or len(rendered) != len(reports):
+        print("有文件排版失败或被截断，请检查预览并调整页数或内容。未生成本次机器指令。", file=sys.stderr)
+        return 2
+    configs = {}
+    for idx, _, _, width, height in rendered:
+        configs[idx] = GCodeConfig(
+            feed=feed, travel=travel, z_on=z_on, z_off=z_off,
+            machine_w=width, machine_h=height, origin=(off_x, off_y),
+            park_x=pk_x, park_y=pk_y, tilt_x=tilt_x, tilt_y=tilt_y,
+            z_mesh=td.get("z_mesh"), dot_x=dot_x, dot_y=dot_y,
+        )
 
+    page_configs = [configs[_idx_of[ri - 1]] for ri, _ in page_meta]
+    gcfg = page_configs[0]
     if off_x or off_y:
         print(f"偏移补偿：X{off_x:+.1f} Y{off_y:+.1f} mm（{'模板' if args.offset_x is None and args.offset_y is None else '命令行'}）")
 
@@ -625,7 +666,7 @@ def main() -> int:
         all_lines.extend(verify)
     for i, page in enumerate(batch_pages):
         final = i == total - 1
-        all_lines.extend(strokes_to_gcode(page, gcfg, final=final))
+        all_lines.extend(strokes_to_gcode(page, page_configs[i], final=final))
         if not final:
             all_lines.append(f"; @swap-page 换纸 → {page_labels[i + 1]}")
 
@@ -697,7 +738,8 @@ if __name__ == "__main__":
                 self.f.flush()
             except Exception:
                 pass
-            sys.__stdout__.write(s)
+            if sys.__stdout__ is not None:
+                sys.__stdout__.write(s)
 
         def flush(self):
             try:
@@ -711,16 +753,19 @@ if __name__ == "__main__":
     logf.write(f"\n===== 启动 {__import__('datetime').datetime.now()} =====\n")
     sys.stdout = Tee(logf)
     sys.stderr = Tee(logf)
-    _install_close_hook()
+    offline = "--dry-run" in sys.argv or "--preview-fast" in sys.argv
+    if not offline:
+        _install_close_hook()
     try:
         rc = main()
     except Exception:
         traceback.print_exc()
         rc = 9
         print("发生异常，日志:", log_path)
-        _release_motors()
+        if not offline:
+            _release_motors()
     print("日志:", log_path)
-    if rc != 0 and not any("auto" in a for a in sys.argv):
+    if rc != 0 and not offline and not any("auto" in a for a in sys.argv):
         try:
             input("程序异常结束（返回码 %s），窗口保持打开供查看，按回车关闭…" % rc)
         except Exception:

@@ -57,6 +57,7 @@ class PaperTemplate:
         self.park_y = float(d.get("park_y", -3.0))
         self.z_on = float(d.get("z_on", 10.0))         # 落笔 Z；抬笔行程 = z_on - z_off
         self.z_off = float(d.get("z_off", 0.0))
+        self.z_mesh = d.get("z_mesh")
         self.tilt_x = float(d.get("tilt_x", 0.0))      # 立体补偿：右缘落笔修正 mm（+ 深）
         self.tilt_y = float(d.get("tilt_y", 0.0))      # 立体补偿：下缘落笔修正 mm（+ 深）
         self.feed = float(d.get("feed", 4800.0))       # 画线速度 mm/min
