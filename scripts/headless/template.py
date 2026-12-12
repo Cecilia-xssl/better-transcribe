@@ -73,7 +73,26 @@ class PaperTemplate:
         }
 
 
+def _personal_line(ctx, text):
+    return (
+        getattr(ctx.font, "ink_forms", None)
+        and any(c in "0123456789" for c in text)
+        and not text.startswith(" ")
+        and "\n" not in text
+        and len(ctx.font_mix or []) <= 1
+    )
+
+
+def _ink_line(ctx, text, size_mm):
+    from layout import _flow_lines
+
+    lines = _flow_lines(ctx, [("text", text, size_mm)], 10000.0, 1.3)
+    return lines[0] if lines else {"width": 0.0, "items": []}
+
+
 def text_width(ctx, text: str, size_mm: float) -> float:
+    if _personal_line(ctx, text):
+        return _ink_line(ctx, text, size_mm)["width"]
     w = 0.0
     for ch in expand_chars(text, ctx):
         f, g = (None, None) if ch.isspace() else _owner_with(ctx, ch)
@@ -85,6 +104,25 @@ def render_text(ctx, text: str, x: float, baseline: float,
                 size_mm: float, jitter: float = 0.0,
                 rng: random.Random | None = None) -> list[Stroke]:
     """在指定基线位置书写一行（宽度适配由调用方处理）。"""
+    if _personal_line(ctx, text):
+        from layout import digit_run, draw_char
+        import copy
+
+        temp = copy.copy(ctx)
+        temp.strokes = []
+        temp.jitter_pct = jitter
+        temp._rng = rng or random.Random(7)
+        items = _ink_line(temp, text, size_mm)["items"]
+        skip = 0
+        for i, (_, char, size, off, font) in enumerate(items):
+            if i < skip:
+                continue
+            count = digit_run(temp, items, i, x, baseline)
+            if count:
+                skip = i + count
+            else:
+                draw_char(temp, char, x + off, baseline, size, font)
+        return temp.strokes
     # s 逐字计算（见下）
     strokes: list[Stroke] = []
     cx = x

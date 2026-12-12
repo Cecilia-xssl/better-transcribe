@@ -69,6 +69,7 @@ class Ctx:
         self.punctuation_spacing_mm: float = 0.0
         self._rng = None
         self._table_rng = Random(47)
+        self.ink_counts = defaultdict(int)
         self.fallback = None  # 兜底仿手写字库（缺字自动取字形，GFont 或兼容对象）
         self.fallback2 = None  # 二级兜底（骨架笔顺库，可联网拉取）
         self._fb_stats: dict = {}  # 兜底补字计数 {id(字库): 字数}
@@ -223,6 +224,73 @@ def char_advance_mm(ctx: Ctx, ch: str, size_mm: float, hint=None) -> float:
     if g is None:
         ctx.missing.append(ch)
     return glyph_advance_mm(ctx, ch, size_mm, f, g)
+
+
+def digit_advance(ctx, c, nxt, size, font, original):
+    if getattr(font, "ink_forms", None) and nxt:
+        if c.isdecimal() and nxt == ".":
+            return original - min(0.5 * ctx.char_spacing_mm, 0.08 * size)
+        if c == "." and nxt.isdecimal():
+            return original - min(0.5 * ctx.char_spacing_mm, 0.08 * size)
+        if ("一" <= c <= "鿿" and nxt in "0123456789") or (c in "0123456789" and "一" <= nxt <= "鿿"):
+            # 数字与正文之间留白，日期和编号单位略收紧。
+            ratio = 0.145 if nxt in "年月日号级" else 0.245
+            return original + max(0.0, size * ratio - ctx.char_spacing_mm)
+
+    if not getattr(font, "ink_forms", None) or c not in "0123456789" or c not in font:
+        return original
+    if not nxt or nxt not in "0123456789" or nxt not in font:
+        return original
+    # 数字对按实际墨迹宽度加 em 比例间距。
+    gap = {
+        "10": 0.140,
+        "00": 0.132,
+        "66": 0.065,
+        "08": 0.125,
+        "88": 0.115,
+        "30": 0.085,
+        "01": 0.135,
+        "20": 0.050,
+    }.get(c + nxt, 0.103)
+    return font.glyph(c).advance * size / font.em + gap * size
+
+
+def digit_run(ctx, items, i, x0, baseline):
+    """按同一行、同字号、同字库最长匹配，复用已测量的总宽度。"""
+    _, ch, size, off, font = items[i]
+    forms = getattr(font, "ink_forms", None)
+    if not forms or ch not in "0123456789" or ch not in font:
+        return 0
+    seq = ""
+    for item in items[i : i + 3]:
+        if item[0] != "c" or item[2] != size or item[4] is not font or item[1] not in "0123456789":
+            break
+        seq += item[1]
+    while seq and seq not in forms:
+        seq = seq[:-1]
+    if not seq:
+        return 0
+    options = forms[seq]
+    key = (id(font), seq)
+    step = int(seq == "20" and i + 2 < len(items) and items[i + 2][1] == "2")
+    if i and items[i - 1][0] == "c":
+        previous = items[i - 1][1]
+        if (seq == "0" and previous == "3") or (seq == "1" and previous == "0"):
+            step = 1
+    strokes = options[(ctx.ink_counts[key] + step) % len(options)]
+    ctx.ink_counts[key] += 1
+    left = min(x for st in strokes for x, y in st)
+    right = max(x for st in strokes for x, y in st)
+    span = items[i + len(seq) - 1][3] - off + font.glyph(seq[-1]).advance * size / font.em
+    sx = span / max(right - left, 1e-6)
+    if len(seq) == 1:
+        sx = min(sx, size / font.em)
+        off += (span - (right - left) * sx) * 0.5
+    for st in strokes:
+        ctx.strokes.append(
+            Stroke([(x0 + off + (x - left) * sx, baseline + y * size / font.em) for x, y in st])
+        )
+    return len(seq)
 
 
 def draw_char(ctx: Ctx, ch: str, x: float, baseline_y: float, size_mm: float, hint=None) -> float:
@@ -675,12 +743,26 @@ def _flow_lines(ctx: Ctx, tokens, width_mm: float, lf: float,
                     continue
                 _fonts = [_pick_font(ctx, c) for c in t]
                 advs = [char_advance_mm(ctx, c, size, f) for c, f in zip(t, _fonts)]
+                for k in range(len(t) - 1):
+                    if _fonts[k] is _fonts[k + 1]:
+                        advs[k] = digit_advance(ctx, t[k], t[k + 1], size, _fonts[k], advs[k])
                 tw = sum(advs)
-                if cur_w + tw > line_width and items and (is_space or tw <= width_mm):
+                boundary = 0.0
+                if items and items[-1][0] == "c" and t:
+                    _, prev, ps, _, pf = items[-1]
+                    if pf is _fonts[0]:
+                        boundary = (
+                            digit_advance(ctx, prev, t[0], ps, pf, 0.0)
+                            if not (prev in "0123456789" and t[0] in "0123456789")
+                            else 0.0
+                        )
+                if cur_w + boundary + tw > line_width and items and (is_space or tw <= width_mm):
                     if is_space:
                         flush()
                         continue
                     wrap_before(t[0], advs[0])
+                elif cur_w + boundary + advs[0] <= line_width:
+                    cur_w += boundary
                 for c, a, f in zip(t, advs, _fonts):
                     if cur_w + a > line_width and items:
                         if is_space:
@@ -882,8 +964,15 @@ def layout_paragraph(ctx: Ctx, para: Paragraph, y: float, box_l: float, box_w: f
         start = len(ctx.strokes)
         x0 = box_l + ln["left"]
         baseline = y + ln["ascent"]
-        for it in ln["items"]:
+        skip = 0
+        for index, it in enumerate(ln["items"]):
+            if index < skip:
+                continue
             if it[0] == "c":
+                n = digit_run(ctx, ln["items"], index, x0, baseline)
+                if n:
+                    skip = index + n
+                    continue
                 draw_char(ctx, it[1], x0 + it[3], baseline, it[2], it[4] if len(it) > 4 else None)
             else:
                 _draw_atom(ctx, it[1], x0 + it[3], baseline)
@@ -1011,13 +1100,17 @@ def _measure_table(ctx: Ctx, tbl: Table, box_l: float, box_w: float,
             line_width = 0.0
             for run in runs:
                 size = max(_run_size_mm(run, default_pt), min_size)
-                for ch in expand_chars(run.text, ctx):
+                text = expand_chars(run.text, ctx)
+                for index, ch in enumerate(text):
                     if ch == "\n":
                         cell_width = max(cell_width, line_width + left + right + first + 2 * _CELL_PAD)
                         line_width = 0.0
                         first = 0.0
                     else:
-                        line_width += char_advance_mm(ctx, ch, size)
+                        adv = char_advance_mm(ctx, ch, size)
+                        if not ctx.font_mix or len(ctx.font_mix) == 1:
+                            adv = digit_advance(ctx, ch, text[index + 1 : index + 2], size, ctx.font, adv)
+                        line_width += adv
             cell_width = max(cell_width, line_width + left + right + first + 2 * _CELL_PAD)
         start, stop = item.col_start, item.col_stop
         if stop == start + 1:
@@ -1109,11 +1202,24 @@ def _draw_table_rows(ctx: Ctx, plan: _TablePlan, y: float, start: int, stop: int
             ty += available
         for line in cell.lines:
             baseline = ty + line["ascent"]
-            for _, ch, size, off, font in line["items"]:
+            skip = 0
+            start_x = x0 + cell.pad_x + line["left"]
+            for index, (_, ch, size, off, font) in enumerate(line["items"]):
+                if index < skip:
+                    continue
                 glyph_start = len(ctx.strokes)
-                draw_char(ctx, ch, x0 + cell.pad_x + line["left"] + off, baseline, size, font)
+                n = digit_run(ctx, line["items"], index, start_x, baseline)
+                if n:
+                    skip = index + n
+                else:
+                    draw_char(ctx, ch, start_x + off, baseline, size, font)
                 if strength and ch.isdecimal():
-                    _vary_table_digit(ctx.strokes[glyph_start:], ctx._table_rng, strength, ctx.char_spacing_mm)
+                    _vary_table_digit(
+                        ctx.strokes[glyph_start:],
+                        ctx._table_rng,
+                        strength * (0.48 if getattr(font, "ink_forms", None) else 1),
+                        ctx.char_spacing_mm,
+                    )
             ty += line["advance"]
         if strength:
             _offset_table_cell(ctx.strokes[cell_start:], ctx._table_rng, strength, x0, y0, x1, y1)

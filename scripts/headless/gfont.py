@@ -10,6 +10,7 @@ flags 每点一字节：0x00 = 笔画起点（抬笔移过去再落笔），0x01
 from __future__ import annotations
 
 import io
+import json
 import math
 import struct
 import zipfile
@@ -57,6 +58,37 @@ class GFont:
             if ch not in self._entries or name == digits:
                 self._entries[ch] = name
         self._cache: dict[str, Glyph] = {}
+        self.ink_forms = self._read_ink_forms(self._zf.comment)
+
+    def _read_ink_forms(self, comment: bytes) -> dict:
+        """可选扩展只携带数字轨迹，普通字库和无关 ZIP 注释仍走原流程。"""
+        tag = b"BT-INK-1:"
+        if not comment.startswith(tag):
+            return {}
+        try:
+            forms = json.loads(comment[len(tag):])
+            if not isinstance(forms, dict):
+                raise ValueError("数字变体须为映射")
+            for key, choices in forms.items():
+                if not (1 <= len(key) <= 3 and key.isascii() and key.isdigit()
+                        and all(c in self for c in key) and isinstance(choices, list) and choices):
+                    raise ValueError("数字变体名或字形无效")
+                for strokes in choices:
+                    if not isinstance(strokes, list) or not strokes:
+                        raise ValueError("数字变体缺少笔画")
+                    for stroke in strokes:
+                        if not isinstance(stroke, list) or len(stroke) < 2:
+                            raise ValueError("数字变体笔画不完整")
+                        for point in stroke:
+                            if not isinstance(point, list) or len(point) != 2:
+                                raise ValueError("数字变体坐标格式错误")
+                            x, y = point
+                            if (type(x) not in (int, float) or type(y) not in (int, float)
+                                    or not (-10 <= x <= 200 and -78 <= y <= 4)):
+                                raise ValueError("数字变体坐标超界")
+            return forms
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise ValueError(f"字库数字变体无效：{exc}") from exc
 
     @property
     def em(self) -> float:
