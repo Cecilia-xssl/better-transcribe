@@ -299,6 +299,7 @@ def main() -> int:
         c = Ctx(font, page_w=tpl.paper_w, page_h=tpl.paper_h,
                 margin_l=0, margin_r=0, margin_t=0, margin_b=0)
         c.jitter_pct = args.jitter
+        c.flush_numbered = not copy_mode and td.get("flush_numbered") is True
         c.char_spacing_mm = float(td.get("char_spacing_mm", 0.55))
         c.punctuation_spacing_mm = float(td.get("punctuation_spacing_mm", 0.35))
         c.draw_charts = bool(td.get("draw_charts", True))

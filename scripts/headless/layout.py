@@ -65,6 +65,7 @@ class Ctx:
         self.strokes: list[Stroke] = []
         self.missing: list[str] = []
         self.jitter_pct: float = 0.0   # 0~10，逐字随机偏移/缩放/旋转
+        self.flush_numbered = False
         self.char_spacing_mm: float = 0.0
         self.punctuation_spacing_mm: float = 0.0
         self._rng = None
@@ -893,10 +894,44 @@ def _paragraph_geometry(para: Paragraph, size_mm: float):
     return left or 0.0, right or 0.0, first or 0.0, alignments.get(align)
 
 
+_SECTION_NUMBER = re.compile(
+    r"^(?:[一二三四五六七八九十百〇零]+、|[（(](?:[一二三四五六七八九十百〇零]+|\d{1,3})[）)]"
+    r"|\d{1,3}(?:、|[.．](?!\d)))"
+)
+
+
+def _flush_section(flow):
+    """匹配跨 run 的编号，仅去掉编号前的水平空白。"""
+    prefix = ""
+    for index, token in enumerate(flow):
+        if token[0] != "text":
+            break
+        if not prefix:
+            text = token[1].lstrip(" \t\u3000\xa0")
+            if not text:
+                continue
+            start = index
+            first = ("text", text, token[2])
+        else:
+            text = token[1]
+        prefix += text[:16]
+        if len(prefix) >= 16:
+            break
+    if _SECTION_NUMBER.match(prefix):
+        return [first, *flow[start + 1:]]
+    return None
+
+
 def _paragraph_lines(ctx: Ctx, para: Paragraph, flow, box_w: float,
-                     default_pt: float, line_factor: float):
+                     default_pt: float, line_factor: float, *, body=False):
     size = next((tok[2] for tok in flow if tok[0] == "text" and tok[1].strip()), default_pt * PT2MM)
     left, right, first, align = _paragraph_geometry(para, size)
+    if body and ctx.flush_numbered:
+        section = _flush_section(flow)
+        if section is not None:
+            flow = section
+            left = first = 0.0
+            align = WD_ALIGN_PARAGRAPH.LEFT
     width = box_w - left - right
     lines = _flow_lines(ctx, flow, max(width, 1.0), line_factor, max(width - first, 1.0))
     for index, line in enumerate(lines):
@@ -936,7 +971,7 @@ def _plan_paragraph(ctx, para, width, default_pt, line_factor=1.6):
     after = pf.space_after.pt * PT2MM if pf.space_after else 0.
     lf = pf.line_spacing if isinstance(pf.line_spacing, float) else line_factor
     flow, anchors = _para_tokens(ctx, para, default_pt, width)
-    lines = _paragraph_lines(ctx, para, flow, width, default_pt, lf) if flow else []
+    lines = _paragraph_lines(ctx, para, flow, width, default_pt, lf, body=True) if flow else []
     advance = sum(ln["advance"] for ln in lines if ln["items"]) if flow else default_pt * PT2MM * lf
     return _ParagraphPlan(before, after, anchors, lines, before + after + advance)
 

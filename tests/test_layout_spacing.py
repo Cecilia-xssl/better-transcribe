@@ -31,6 +31,28 @@ class SampleFont:
 
 
 class SpacingTest(unittest.TestCase):
+    def test_flush_numbered_only_changes_body_sections(self):
+        from layout import _paragraph_lines
+        ctx = Ctx(SampleFont())
+        p = Document().add_paragraph()
+        p.paragraph_format.left_indent = Mm(3)
+        p.paragraph_format.first_line_indent = Mm(6)
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        for text in ("一、内", "（二）内", "（1）内", "1．内", "2.内", "3、内"):
+            flow = [("text", s, 4) for s in ("　", " " + text[0], text[1:])]
+            def left(body):
+                return _paragraph_lines(ctx, p, flow, 48, 11, 1.5, body=body)[0]["left"]
+            ctx.flush_numbered = False
+            original = left(True)
+            ctx.flush_numbered = True
+            self.assertGreater(original, 0)
+            self.assertEqual(left(False), original)
+            self.assertEqual(left(True), 0)
+            self.assertEqual(_paragraph_lines(ctx, p, flow, 48, 11, 1.5, body=True)[0]["items"][0][1], text[0])
+        for text in ("三组", "10株", "2.5%", "1．2", "（对照）"):
+            flow = [("text", c, 4) for c in text]
+            self.assertEqual(left(True), left(False))
+
     def test_spacing_matches_measurement_and_line_breaks(self):
         ctx = Ctx(SampleFont())
         text = "内12%，"

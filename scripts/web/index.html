@@ -395,6 +395,7 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
         <label class="f" title="基准字号：文档内各段字号按此值等比缩放（11 = 保持原文档字号）">字号 <input autocomplete="off" type="text" id="bpt" class="xs"> pt</label>
         <label class="f" title="给正文、数字和标点增加的字符间距">字距 <input autocomplete="off" type="text" id="charSpacing" class="xs"> mm</label>
         <label class="f" title="在字距之外，给标点和符号两侧增加的留白">标点留白 <input autocomplete="off" type="text" id="punctuationSpacing" class="xs"> mm</label>
+        <label class="f" title="正文中的一、（一）和 1．等编号从正文左边界开始，保留普通段落缩进"><input type="checkbox" id="flushNumbered">分点顶格</label>
         <button class="btn mini" onclick="testBody()">测</button>
       </div>
       <div class="hint" style="margin:2px 0 8px">正文区为默认编辑对象（不可删除），续写页已并入正文区</div>
@@ -1068,6 +1069,7 @@ document.addEventListener('keydown', e => {
 /* ---------- 模板表单 ---------- */
 function fillForm(d){
   if($('bpt')) $('bpt').value = d.body_pt != null ? d.body_pt : 11;
+  $('flushNumbered').checked = d.flush_numbered === true;
   $('charSpacing').value = d.char_spacing_mm ?? 0.55;
   $('punctuationSpacing').value = d.punctuation_spacing_mm ?? 0.35;
   if($('fbf')) $('fbf').value = d.fallback_font || '';
@@ -1973,6 +1975,7 @@ function collectTpl(){
     font: ($('mixBar') && collectMix()[0] ? collectMix()[0].name : ''),
     font_mix: $('mixBar') ? collectMix() : [],
     body_pt: num($('bpt').value, 11),
+    flush_numbered: $('flushNumbered').checked,
     char_spacing_mm: Math.max(0, Math.min(2, num($('charSpacing').value, 0.55))),
     punctuation_spacing_mm: Math.max(0, Math.min(2, num($('punctuationSpacing').value, 0.35))),
     fallback_font: ($('fbf') ? $('fbf').value.trim() : ''),
