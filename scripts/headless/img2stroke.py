@@ -101,7 +101,8 @@ def svg_to_strokes(data: bytes, box_w: float, box_h: float) -> list[list[tuple[f
         pts = _clamp_pts(_rdp(_dedup(pts), RDP_TOL), box_w, box_h)
         if len(pts) >= 2:
             out.append(pts)
-    return out
+    from orderstrokes import reorder
+    return reorder(out)
 
 
 def classify_raster(img) -> str:
@@ -153,6 +154,8 @@ def raster_to_strokes(img, box_w: float, box_h: float, mode: str,
     """
     if mode not in ("chart", "sketch", "map"):
         raise ValueError(f"未知 mode: {mode!r}（应为 'chart' / 'map' / 'sketch'）")
+    from orderstrokes import reorder
+
     gray = _to_gray(img)
     h, w = gray.shape
     if h < 1 or w < 1 or box_w <= 0 or box_h <= 0:
@@ -163,7 +166,7 @@ def raster_to_strokes(img, box_w: float, box_h: float, mode: str,
         rgb = _to_rgb_array(img)
         multi = _chart_multicolor_strokes(rgb, gray, box_w, box_h, max_strokes)
         if multi is not None:
-            return multi
+            return reorder(multi)
         strokes = _chart_strokes(gray, max_strokes)
         out = []
         for pts in strokes:
@@ -171,11 +174,11 @@ def raster_to_strokes(img, box_w: float, box_h: float, mode: str,
             mp = _clamp_pts(_rdp(mp, RDP_TOL), box_w, box_h)
             if len(mp) >= 2:
                 out.append(mp)
-        return out
+        return reorder(out)
     if mode == "map":
         rgb = _to_rgb_array(img)
-        return _map_strokes(rgb, gray, box_w, box_h, max_strokes)
-    return _sketch_strokes(gray, box_w, box_h, max_strokes)
+        return reorder(_map_strokes(rgb, gray, box_w, box_h, max_strokes))
+    return reorder(_sketch_strokes(gray, box_w, box_h, max_strokes))
 
 
 # ---------------------------------------------------------------- SVG：矩阵与变换

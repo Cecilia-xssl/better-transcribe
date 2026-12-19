@@ -962,6 +962,17 @@ async function loadStacks(){
     }
   }catch(e){}
 }
+function fmtDur(sec){
+  sec = Math.round(sec || 0);
+  if(sec < 60) return sec + ' 秒';
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return s ? m + ' 分 ' + s + ' 秒' : m + ' 分';
+}
+function fmtDurSuffix(m){
+  const secs = (m && m.seconds) || [];
+  if(!secs.length) return '';
+  return ' · 约 ' + fmtDur(secs.reduce((a, b) => a + b, 0));
+}
 function renderStacks(){
   const el = $('stacks');
   if(!queueData.length){
@@ -994,7 +1005,7 @@ function renderStacks(){
              title="点击切换该文件的誊抄模板">${q.tpl ? esc(q.tpl) : '照抄'}</div>
       </div>
       <div class="pile-name">${esc(q.name)}</div>
-      <div class="pile-pages">${m ? m.page_count + ' 页' + (m.truncated ? ' · 已截断，暂停输出' : '') : '未预览'}</div>
+      <div class="pile-pages">${m ? m.page_count + ' 页' + fmtDurSuffix(m) + (m.truncated ? ' · 已截断，暂停输出' : '') : '未预览'}</div>
     </div>`;
   }).join('');
   pileSync();   // 轮询重建后恢复选中高亮
@@ -1023,7 +1034,8 @@ function drawViewer(){
   const f = stackData.files[viewer.i];
   imgZoom = 1; imgPan = {x: 0, y: 0};
   $('ovName').textContent = f.name + '（排队 #' + f.idx + '）';
-  $('ovCount').textContent = viewer.p + ' / ' + f.page_count;
+  $('ovCount').textContent = viewer.p + ' / ' + f.page_count +
+    (f.seconds && f.seconds[viewer.p - 1] ? ' · 本页约 ' + fmtDur(f.seconds[viewer.p - 1]) : '');
   $('ovImg').src = '/page.png?img=f' + f.idx + 'p' + viewer.p + '.png&ts=' + stackData.ts;
   applyImgTransform();
   // 完成页绿色高亮；进行中页=已写部分可见、未写部分蒙版（不再画高亮带）

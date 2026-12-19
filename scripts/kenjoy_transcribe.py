@@ -21,7 +21,8 @@ SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "scripts" / "headless"))
 
 import kenjoy_common as kc  # noqa: E402
-from gcode import GCodeConfig, strokes_to_gcode, safe_lift_z, compensation_range  # noqa: E402
+from gcode import (GCodeConfig, strokes_to_gcode, safe_lift_z,  # noqa: E402
+                   compensation_range, estimate_pages_seconds)
 from gfont import GFont  # noqa: E402
 from layout import Ctx, Stroke, layout_docx  # noqa: E402
 from template import PaperTemplate, fill_sheet, pages_match  # noqa: E402
@@ -533,9 +534,26 @@ def main() -> int:
                 else:
                     marks.append(0.0)
             ymarks.append(marks)
+        # 每页机器耗时估算（不含换纸）：运动模型与 gcode 一致
+        try:
+            est_cfg = GCodeConfig(
+                feed=float(machine.get("feed", 4800.0)), travel=float(machine.get("travel", 5000.0)),
+                z_on=float(machine.get("z_on", 10.0)), z_off=float(machine.get("z_off", 0.0)),
+                machine_w=float(paper_w), machine_h=float(paper_h), origin=(0.0, 0.0),
+                park_x=float(machine.get("park_x", 180.0)), park_y=float(machine.get("park_y", -3.0)),
+                tilt_x=float(machine.get("tilt_x", 0.0)), tilt_y=float(machine.get("tilt_y", 0.0)),
+                z_mesh=machine.get("z_mesh"),
+                dot_x=float(machine.get("dot_x", 20.0)), dot_y=float(machine.get("dot_y", 0.0)))
+            secs = [round(s) for s in estimate_pages_seconds(rpages, est_cfg)]
+        except Exception:
+            secs = []
         manifest_files.append({"idx": ri2, "name": rp0.stem, "source": str(rp0),
                                "page_count": len(rpages), "ymarks": ymarks,
+                               "seconds": secs,
                                "truncated": ri2 in truncated_files})
+        if secs:
+            print(f"  预计耗时 {rp0.stem}：" + " / ".join(f"{s // 60} 分 {s % 60:02d} 秒" for s in secs)
+                  + f"（合计 {sum(secs) // 60} 分 {sum(secs) % 60:02d} 秒，不含换纸）")
     from datetime import datetime, timezone
     manifest_path = pages_dir / "manifest.json"
     previous_files = []

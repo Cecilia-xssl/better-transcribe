@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from math import isfinite
 
 from layout import Stroke
@@ -260,4 +261,96 @@ def pages_to_gcode(pages: list[list[Stroke]], cfg: GCodeConfig | None = None) ->
     out: list[str] = []
     for i, page in enumerate(pages):
         out.extend(strokes_to_gcode(page, cfg, final=(i == len(pages) - 1)))
+    return out
+
+
+def estimate_seconds(strokes, cfg: GCodeConfig | None = None, *,
+                     include_preheat: bool = True, end_park: bool = True) -> float:
+    """估算一页的机器耗时（秒）。
+
+    与 strokes_to_gcode 的运动模型一致：抬笔空程 travel、长空程升顶、落笔/抬笔 Z
+    速度、长笔 15mm 抬落续写、驻留、开场预热与收尾停靠。**不含人工换纸时间**。
+    """
+    cfg = cfg or GCodeConfig()
+    z_lift = safe_lift_z(cfg)
+    travel_mm_s = cfg.travel / 60.0
+    feed_mm_s = cfg.feed / 60.0
+
+    def z_sec(a: float, b: float, down: bool) -> float:
+        speed = cfg.z_down_speed if down else cfg.z_speed
+        return abs(a - b) / max(speed / 60.0, 1e-6)
+
+    def pen_at(px: float, py: float) -> float:
+        return cfg.z_on + cfg.correction(px, py)
+
+    t = 0.0
+    x, y = cfg.park_x, cfg.park_y
+    z_cur = z_lift
+
+    if include_preheat:
+        # 开场高抬 → 移到预热点 → 触纸 3 次慢速起落 → 压实（见 strokes_to_gcode）
+        t += z_sec(z_cur, -2.0, False) + z_sec(-2.0, z_lift, True)
+        z_cur = z_lift
+        px, py = x, y
+        if cfg.dot_x is not None and cfg.dot_y is not None:
+            px, py = cfg.dot_x, cfg.dot_y
+            t += math.hypot(px - x, py - y) / travel_mm_s
+            x, y = px, py
+        dz = pen_at(px, py)
+        for _ in range(3):
+            t += z_sec(z_cur, dz, True) + 0.5 + z_sec(dz, z_lift, False) + 0.3
+            z_cur = z_lift
+        if cfg.dot_x is not None:
+            t += z_sec(z_cur, dz + 0.35, True) + 0.2 + z_sec(dz + 0.35, z_lift, False) + 0.3
+            z_cur = z_lift
+
+    for st in strokes:
+        pts = st.points if hasattr(st, "points") else st
+        if not pts:
+            continue
+        if len(pts) < 2:   # 单点=驻留轻点
+            sx, sy = pts[0]
+            d = math.hypot(sx - x, sy - y)
+            t += d / travel_mm_s
+            zc = pen_at(sx, sy)
+            t += z_sec(z_cur, zc, True) + (getattr(st, "dwell_ms", 0) or 0) / 1000.0 \
+                 + z_sec(zc, z_lift, False)
+            z_cur = z_lift
+            x, y = sx, sy
+            continue
+        sx, sy = pts[0]
+        d = math.hypot(sx - x, sy - y)
+        t += d / travel_mm_s
+        if d > 40.0:      # 长空程：升顶跨纸，到位后降回抬笔高度
+            t += z_sec(z_cur, -2.0, False) + z_sec(-2.0, z_lift, True)
+            z_cur = z_lift
+        zc = pen_at(sx, sy)
+        t += z_sec(z_cur, zc, True)     # 落笔
+        length = 0.0
+        for i in range(len(pts) - 1):
+            length += math.dist(pts[i], pts[i + 1])
+        t += length / feed_mm_s
+        n_lift = int(length // MAX_CONTACT_MM)   # 长笔：抬笔→微移→再落
+        if n_lift:
+            t += n_lift * (z_sec(zc, z_lift, False) + 0.3 / travel_mm_s + z_sec(z_lift, zc, True))
+        t += z_sec(zc, z_lift, False)   # 抬笔
+        z_cur = z_lift
+        x, y = pts[-1]
+        dwell = getattr(st, "dwell_ms", 0) or 0
+        if dwell:
+            t += dwell / 1000.0
+
+    if end_park:
+        t += math.hypot(cfg.park_x - x, cfg.park_y - y) / travel_mm_s
+    return t
+
+
+def estimate_pages_seconds(pages, cfg: GCodeConfig | None = None) -> list[float]:
+    """逐页机器耗时（秒）；首页含预热，收尾停靠算进最后一页。"""
+    cfg = cfg or GCodeConfig()
+    out = []
+    for i, page in enumerate(pages):
+        out.append(estimate_seconds(page, cfg,
+                                    include_preheat=(i == 0),
+                                    end_park=(i == len(pages) - 1)))
     return out

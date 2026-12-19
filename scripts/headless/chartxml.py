@@ -1422,6 +1422,9 @@ def draw_chart(ctx, data: bytes, x: float, y: float, w: float, h: float) -> int:
     except Exception:
         del ctx.strokes[n0:]
         return 0
+    # 重排本次新增笔画：图元顺序会产生大跨度往返（细节处反复遍历）
+    from orderstrokes import reorder
+    ctx.strokes[n0:] = reorder(ctx.strokes[n0:])
     return len(ctx.strokes) - n0
 
 

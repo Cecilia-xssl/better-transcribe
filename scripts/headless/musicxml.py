@@ -1352,7 +1352,10 @@ def draw_score(ctx, score: dict, x: float, y: float, w: float, h: float) -> None
         if hasattr(ctx, "missing"):
             ctx.missing.append(tag)
     try:
+        n0 = len(ctx.strokes)
         _draw_score_impl(ctx, score, x, y, w, h)
+        from orderstrokes import reorder
+        ctx.strokes[n0:] = reorder(ctx.strokes[n0:])
     except Exception:
         # 绘制异常不抛（与 chartxml 同策略）；尽量留下已有笔画
         return
@@ -1379,7 +1382,11 @@ def draw_score_pages(ctx, score: dict, x: float, y: float, w: float, h: float,
         first_stroke = len(ctx.strokes)
         _draw_score_impl(ctx, score, x, y, w, h, lay=page_layout,
                          title=title, final_page=end == len(systems))
-        pages.append(ctx.strokes[first_stroke:])
+        # 每页内重排：谱表/音符顺序本身有序，这里只做近邻优化，防跨系统往返
+        from orderstrokes import reorder
+        page = reorder(ctx.strokes[first_stroke:])
+        ctx.strokes[first_stroke:] = page
+        pages.append(page)
         start = end
     return pages, start < len(systems)
 
