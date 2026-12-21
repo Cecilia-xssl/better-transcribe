@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import math
 
+from handwriting import handwriting_for
+
 REPORT = "实验报告纸"
 A4 = "A4 纸"
 FIELDS = ("paper_w", "paper_h", "body", "slots", "bg_image", "skip",
           "body_pt", "char_spacing_mm", "punctuation_spacing_mm",
-          "flush_numbered", "with_headers", "layout_mode", "default_queue_template")
+          "flush_numbered", "with_headers", "layout_mode", "default_queue_template", "handwriting")
 
 
 def paper_fields(design: dict) -> dict:
@@ -63,6 +65,7 @@ def check_presets(design: dict) -> None:
         if data is not design and data.keys() - set(FIELDS):
             raise ValueError(f"「{label}」只能包含纸张和排版设置")
         try:
+            handwriting_for(data)
             writing_box(data, False)
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"「{label}」{exc}") from exc

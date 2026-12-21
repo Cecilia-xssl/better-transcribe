@@ -39,6 +39,19 @@ input:focus{outline:2px solid #b2ccff;border-color:#84adff}
 .paperbar #paperStatus{font-size:12px;color:#027a48}
 .paperbar #paperStatus.pending{color:#b54708}
 .paperbar label.f{font-size:13px}
+#inkBar:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:8px 24px}
+.inkChoice{display:flex;align-items:center;gap:10px}
+#inkPresets button{padding:6px 12px}
+.inkKnobs{display:flex;flex-wrap:wrap;gap:8px 22px}
+.inkKnobs label.f{font-size:13px;gap:9px}
+.inkKnobs output{min-width:36px;font-variant-numeric:tabular-nums;text-align:right;color:#344054}
+.inkKnobs .slider{width:clamp(90px,9vw,135px);margin:0;cursor:pointer}
+@media(max-width:730px){
+  .inkKnobs{width:100%;display:grid;gap:6px}
+  .inkKnobs label.f{display:grid;grid-template-columns:4em 1fr auto}
+  .inkKnobs .slider{width:100%}
+  #inkPresets button{padding:6px 8px}
+}
 input:disabled{opacity:.52}
 @media(max-width:700px){.paperbar .paperactions{margin-left:0}.paperbar{gap:10px}.top{flex-wrap:wrap}}
 input.xs{width:52px}input.sm{width:66px}input.md{width:96px}input.wide{width:100%;min-width:200px}
@@ -302,6 +315,17 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
         <span id="paperStatus" role="status"></span>
         <button class="btn" onclick="savePaper()">保存纸张</button>
         <button class="btn" onclick="savePaperAs()">另存为…</button>
+      </div>
+    </div>
+    <div id="inkBar" hidden>
+      <div class="inkChoice">
+        <strong>笔迹</strong>
+        <div class="papers" id="inkPresets" role="group" aria-label="手写效果"></div>
+      </div>
+      <div class="inkKnobs">
+        <label class="f">字形大小 <input class="slider" id="inkSize" type="range" min="95" max="112" aria-label="字形大小"><output for="inkSize"></output></label>
+        <label class="f">字距收紧 <input class="slider" id="inkTighten" type="range" min="0" max="6" aria-label="字距收紧"><output for="inkTighten"></output></label>
+        <label class="f" title="调整字形、字距和上下位置的变化幅度">起伏 <input class="slider" id="inkVariation" type="range" min="0" max="100" aria-label="起伏"><output for="inkVariation"></output></label>
       </div>
     </div>
     <div class="divider"></div>
@@ -887,10 +911,10 @@ function previewIndex(manifest, file, queueIndex){
   if(index < 0) return -1;
   const m = manifest[index];
   const tpl = followsPaper(file) ? tplData.default_queue_template || '' : file.tpl || '';
-  if(m.template !== tpl) return -1;
+  if(m.template !== tpl || !m.handwriting) return -1;
   if(tpl !== '默认' && tpl !== '' && tpl !== 'default') return index;
-  // 不展示上一种纸张、起点或排版模式的旧预览。
-  if(m.draw_images !== $('dimg').checked || m.draw_charts !== $('dchart').checked ||
+  // 绑定独立模板的文件有自己的笔迹。只有跟随当前设计的文件才比对页面控件。
+  if(!sameInk(m.handwriting, collectInk()) || m.draw_images !== $('dimg').checked || m.draw_charts !== $('dchart').checked ||
      m.paper_profile !== tplData.paper_profile || m.layout_mode !== $('layoutMode').value ||
      m.paper_w !== +$('pw').value || m.paper_h !== +$('ph').value ||
      !['bx','by','bw','bh'].every((key,i) => m.box?.[i] === +$(key).value)) return -1;
@@ -928,16 +952,20 @@ async function runOp(op){
   if(!j.ok) uiAlert('失败: '+(j.err||''));
   refresh();
 }
-let previewTimer = null, openAfterPreview = false;
+let previewTimer = null, previewAll = false, openAfterPreview = false;
 async function autoPreview(full, onlyIdx, open = true){
   // 队列变化后自动生成预览（合并短时间内的连续导入）
   // full=手动全量；否则只重排指定文件（默认=起点文件）
+  // 刚调完纸张或笔迹就修改单份模板时，仍须刷新队列中其余文件。
+  previewAll = previewAll || full;
   clearTimeout(previewTimer);
   previewTimer = setTimeout(async () => {
+    const refreshAll = previewAll;
+    previewAll = false;
     if(!validPaper(false)){ setNote('请检查起笔位置和正文宽高。'); return; }
     $('importNote').innerHTML = '<span class="spin"></span>正在生成预览…';
     const body = taskBody();
-    if(!full){
+    if(!refreshAll){
       const idxs = (Array.isArray(onlyIdx) && onlyIdx.length) ? onlyIdx
                  : [Math.max(0, startState().rep - 1)];
       body.only_idx = idxs;
@@ -1158,7 +1186,42 @@ for(const [pos,extent,side] of [['bx','bw','pw'],['by','bh','ph']]){
     if(left > 0 && preferredBox[pos] > 0) $(extent).value = r2(Math.min(preferredBox[pos],left));
   });
 }
-const paperKeys = ['paper_w','paper_h','body','slots','bg_image','skip','body_pt',
+const inkPresets = {
+  原样:{size:100, tighten:0, variation:0},
+  轻微:{size:104, tighten:1, variation:35},
+  自然:{size:107, tighten:2, variation:65},
+  随写:{size:108, tighten:3, variation:95}
+};
+const inkSliders = {size:$('inkSize'), tighten:$('inkTighten'), variation:$('inkVariation')};
+function sameInk(a, b){
+  return Object.keys(inkSliders).every(k => a[k] === b[k]);
+}
+function collectInk(){
+  if($('layoutMode').value === 'report') return inkPresets.原样;
+  return Object.fromEntries(Object.entries(inkSliders).map(([k,input]) => [k,input.valueAsNumber]));
+}
+function showInk(){
+  const current = collectInk();
+  for(const input of Object.values(inkSliders)){
+    const value = input.value + '%';
+    input.nextElementSibling.value = value;
+    input.setAttribute('aria-valuetext', value);
+  }
+  for(const b of $('inkPresets').children){
+    b.setAttribute('aria-pressed', String(sameInk(inkPresets[b.textContent], current)));
+  }
+}
+function setInk(values){
+  const base = $('layoutMode').value === 'fixed' ? inkPresets.自然 : inkPresets.原样;
+  for(const [k,input] of Object.entries(inkSliders)) input.value = values?.[k] ?? base[k];
+}
+for(const [name, values] of Object.entries(inkPresets)){
+  const b = document.createElement('button');
+  b.textContent = name;
+  b.onclick = () => { setInk(values); paperChanged(); };
+  $('inkPresets').append(b);
+}
+const paperKeys = ['paper_w','paper_h','body','slots','bg_image','skip','body_pt','handwriting',
   'char_spacing_mm','punctuation_spacing_mm','flush_numbered','with_headers','layout_mode','default_queue_template'];
 function paperSnapshot(d){
   return Object.fromEntries(paperKeys.map(k => [k,d[k]]));
@@ -1179,8 +1242,10 @@ function drawPaperBar(){
 function paperOptions(){
   $('paperSize').textContent = $('pw').value + ' × ' + $('ph').value + ' mm';
   const fixed = $('layoutMode').value === 'fixed';
+  $('inkBar').hidden = $('layoutMode').value === 'report';
+  if(!$('inkBar').hidden) showInk();
   for(const id of ['bpt','charSpacing','punctuationSpacing','flushNumbered','withHeaders']) $(id).disabled = fixed;
-  $('layoutHint').textContent = fixed ? 'Word 和 PDF 沿用原稿换行、分页和页眉页脚，整份等比放入正文区。调字号和字距可选「重新排版」。'
+  $('layoutHint').textContent = fixed ? 'Word 和 PDF 保留原稿换行、分页和页眉页脚。可在上方「笔迹」调整字形大小、字距和起伏。'
     : '正文区从上方设置的起点开始，每页位置相同。';
 }
 function rememberPaper(){
@@ -1250,6 +1315,7 @@ function validPaper(show = true){
 /* ---------- 模板表单 ---------- */
 function fillForm(d){
   $('layoutMode').value = d.layout_mode || 'report';
+  setInk(d.handwriting);
   if($('bpt')) $('bpt').value = d.body_pt != null ? d.body_pt : 11;
   $('flushNumbered').checked = d.flush_numbered === true;
   $('charSpacing').value = d.char_spacing_mm ?? 0.55;
@@ -2043,7 +2109,7 @@ document.addEventListener('input', e => {
     if(queueData.length) autoPreview(true, null, false);
     return;
   }
-  if(e.target.closest('#contentCard, #paperBar') || e.target.id === 'withHeaders'){
+  if(e.target.closest('#contentCard, #paperBar, #inkBar') || e.target.id === 'withHeaders'){
     paperChanged();
     return;
   }
@@ -2159,6 +2225,7 @@ function collectTpl(){
   return {
     paper_profile: tplData.paper_profile, paper_profiles: tplData.paper_profiles,
     layout_mode: $('layoutMode').value,
+    handwriting: collectInk(),
     default_queue_template: tplData.default_queue_template || '',
     paper_w: num($('pw').value, 165), paper_h: num($('ph').value, 230),
     bg_image: bgImage || '',

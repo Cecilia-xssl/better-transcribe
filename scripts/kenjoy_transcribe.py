@@ -27,6 +27,7 @@ from gfont import GFont  # noqa: E402
 from layout import Ctx, Stroke, layout_docx  # noqa: E402
 from template import PaperTemplate, fill_sheet, pages_match  # noqa: E402
 from paper import check_presets, writing_box
+from handwriting import PLAIN, handwriting_for
 import formula as fx  # noqa: E402
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "scripts" / "headless" / "templates"
@@ -303,6 +304,7 @@ def main() -> int:
                 margin_l=0, margin_r=0, margin_t=0, margin_b=0,
                 word_fidelity=td.get("layout_mode") == "flow")
         c.jitter_pct = args.jitter
+        c.handwriting = style if style != PLAIN else None
         c.flush_numbered = not copy_mode and td.get("flush_numbered") is True
         c.char_spacing_mm = float(td.get("char_spacing_mm", 0.55))
         c.punctuation_spacing_mm = float(td.get("punctuation_spacing_mm", 0.35))
@@ -339,7 +341,10 @@ def main() -> int:
         label = "原版式" if fixed else ("照抄" if copy_mode else f"模板「{tname}」")
         print(f"  模式：{label}，正文区 {boxes[0]} mm")
         idx = _idx_of[ri - 1]
-        details[idx] = dict(paper_w=tpl.paper_w, paper_h=tpl.paper_h, box=boxes[0],
+        style = handwriting_for(td)
+        if args.jitter == 0:
+            style["variation"] = 0
+        details[idx] = dict(handwriting=style, paper_w=tpl.paper_w, paper_h=tpl.paper_h, box=boxes[0],
                             paper_profile=td.get("paper_profile"), template=tname, layout=label,
                             layout_mode=td.get("layout_mode"),
                             draw_charts=bool(td.get("draw_charts", True)),

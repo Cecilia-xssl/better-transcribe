@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from math import isfinite
 
+from handwriting import Letter, style_page
 from layout import (Ctx, LayoutResult, PT2MM, Stroke, _image_polylines, _pick_font,
                     digit_run, draw_char, expand_chars)
 
@@ -68,6 +69,8 @@ def _cells(ctx, line):
 
 def _line(ctx, line):
     cells = list(_cells(ctx, line))
+    runs = []
+    previous_end = None
     items = [("c", ch, .94 * em, x, _pick_font(ctx, ch)) for ch, x, _, _, em in cells]
     i = 0
     while i < len(cells):
@@ -109,6 +112,14 @@ def _line(ctx, line):
         baseline = y + .06 * em
         for st in ink:
             st.points = [(x + (px - left) * sx, baseline + py) for px, py in st.points]
+        if ctx.handwriting:
+            # 留出制表位和分栏，数字连笔整组保留。
+            first = cells[i - n]
+            if previous_end is None or first[1] - previous_end > .6 * em:
+                runs.append([])
+            runs[-1].append(Letter("".join(c[0] for c in cells[i - n:i]), em, ink))
+            previous_end = end[1] + end[3]
+    return runs
 
 
 def _page(ctx, page):
@@ -120,12 +131,14 @@ def _page(ctx, page):
              for b in blocks for ln in b.get("lines", ())]
     parts.extend((min(a[1], b[1]), a[0], "rule", (a, b)) for a, b in _rules(page))
     parts.extend((b["bbox"][1], b["bbox"][0], "image", b) for b in blocks if b["type"] == 1)
-    reserved = []
+    reserved, runs, rules = [], [], []
     for _, _, kind, item in sorted(parts, key=lambda part: part[:2]):
         if kind == "line":
-            _line(ctx, item)
+            runs.extend(_line(ctx, item))
         elif kind == "rule":
-            ctx.strokes.append(Stroke([(x * PT2MM, y * PT2MM) for x, y in item]))
+            rule = Stroke([(x * PT2MM, y * PT2MM) for x, y in item])
+            ctx.strokes.append(rule)
+            rules.append(rule)
         else:
             x, y, r, bottom = (v * PT2MM for v in item["bbox"])
             # 关闭图片时仍保留原图位置，避免页首照片被挤出正文框。
@@ -137,7 +150,7 @@ def _page(ctx, page):
             for pts in paths or ():
                 if len(pts) >= 2:
                     ctx.strokes.append(Stroke([(x + u, y + v) for u, v in pts]))
-    return reserved
+    return reserved, runs, rules
 
 
 def layout_fixed(pdf_path, ctx: Ctx, box, max_pages: int) -> LayoutResult:
@@ -152,6 +165,7 @@ def layout_fixed(pdf_path, ctx: Ctx, box, max_pages: int) -> LayoutResult:
             or min(bx, by) < 0 or bx + bw > ctx.page_w + 1e-6 or by + bh > ctx.page_h + 1e-6):
         raise ValueError("书写区超出纸张或页数无效")
     pages = []
+    lettering = []
     centers = []
     reserved = []
     first = len(ctx.strokes)
@@ -161,7 +175,9 @@ def layout_fixed(pdf_path, ctx: Ctx, box, max_pages: int) -> LayoutResult:
             page = doc[i]
             start = len(ctx.strokes)
             center = page.rect.width * PT2MM / 2
-            reserved.extend((x - center, y) for x, y in _page(ctx, page))
+            pictures, runs, rules = _page(ctx, page)
+            reserved.extend((x - center, y) for x, y in pictures)
+            lettering.append((runs, rules, pictures))
             pages.append(ctx.strokes[start:])
             centers.append(center)
     strokes = ctx.strokes[first:]
@@ -179,9 +195,14 @@ def layout_fixed(pdf_path, ctx: Ctx, box, max_pages: int) -> LayoutResult:
         top, bottom, half = min(top, y), max(bottom, y), max(half, abs(dx))
     # 短信函、单个标题等不应因内容少而被放大至满页。
     scale = min(1.10, bw / max(2 * half, 1e-6), bh / max(bottom - top, 1e-6))
-    for items, center in zip(pages, centers):
+    for i, (items, center) in enumerate(zip(pages, centers)):
+        def project(x, y):
+            return bx + bw / 2 + (x - center) * scale, by + (y - top) * scale
+
         for st in items:
-            st.points = [(bx + bw / 2 + (x - center) * scale, by + (y - top) * scale)
-                         for x, y in st.points]
+            st.points = [project(x, y) for x, y in st.points]
+        runs, rules, pictures = lettering[i]
+        regions = [(*project(*a), *project(*b)) for a, b in zip(pictures[::2], pictures[1::2])]
+        style_page(runs, box, ctx.handwriting, i, scale, rules, regions)
     return LayoutResult(ctx.page_w, ctx.page_h, strokes=strokes, missing=list(ctx.missing),
                         pages_used=len(pages), pages=pages, truncated=truncated)

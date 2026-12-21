@@ -24,6 +24,7 @@ from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
 from gfont import EM_UNITS, GFont
+from handwriting import Letter, style_page
 
 PT2MM = 25.4 / 72.0
 EMU2MM = 1.0 / 36000.0
@@ -66,6 +67,7 @@ class Ctx:
         self.strokes: list[Stroke] = []
         self.missing: list[str] = []
         self.jitter_pct: float = 0.0   # 0~10，逐字随机偏移/缩放/旋转
+        self.handwriting = None
         self.flush_numbered = False
         self.word_fidelity = word_fidelity  # 按原文样式和分页排版，旧表单保持原有行距与字宽
         self._word_gutter = 0.0
@@ -1171,7 +1173,7 @@ def estimate_para_height(ctx: Ctx, para: Paragraph, box_w: float,
 
 def layout_paragraph(ctx: Ctx, para: Paragraph, y: float, box_l: float, box_w: float,
                      default_pt: float = 12.0, line_factor: float = 1.6,
-                     place_line=None, plan=None, page_break=None) -> float:
+                     place_line=None, plan=None, page_break=None, record_line=None) -> float:
     """测量与绘制共享换行、图片和字体选择，避免重复解析。"""
     plan = plan or _plan_paragraph(ctx, para, box_w, default_pt, line_factor)
     for _, a in plan.anchors:
@@ -1185,15 +1187,23 @@ def layout_paragraph(ctx: Ctx, para: Paragraph, y: float, box_l: float, box_w: f
         x0 = box_l + ln["left"]
         baseline = y + ln["ascent"]
         skip = 0
+        groups = [[]]
+        track = record_line and all(it[0] == "c" for it in ln["items"])
         for index, it in enumerate(ln["items"]):
             if index < skip:
                 continue
             if it[0] == "c":
+                mark = len(ctx.strokes)
                 n = digit_run(ctx, ln["items"], index, x0, baseline)
                 if n:
                     skip = index + n
-                    continue
-                draw_char(ctx, it[1], x0 + it[3], baseline, it[2], it[4] if len(it) > 4 else None)
+                else:
+                    draw_char(ctx, it[1], x0 + it[3], baseline, it[2], it[4] if len(it) > 4 else None)
+                if track and it[1] in ("\t", "\u3000"):
+                    groups.append([])
+                elif track and mark < len(ctx.strokes):
+                    text = "".join(c[1] for c in ln["items"][index:index + (n or 1)])
+                    groups[-1].append(Letter(text, it[2], ctx.strokes[mark:]))
             else:
                 _draw_atom(ctx, it[1], x0 + it[3], baseline)
         if plan.border is not None and line_index == len(plan.lines) - 1:
@@ -1210,6 +1220,8 @@ def layout_paragraph(ctx: Ctx, para: Paragraph, y: float, box_l: float, box_w: f
             if placed is None:
                 return y
             y = placed
+        if track:
+            record_line(groups)
         y += ln["advance"]
         if ln["page_break"] and page_break:
             origin = page_break()
@@ -1595,6 +1607,11 @@ def layout_docx(docx_path: str | Path | WordDocument, font: GFont, ctx: Ctx | No
     def page_break():
         return None if overflow(force=True) else (bx, by)
 
+    lettering = defaultdict(list)
+
+    def record_line(groups):
+        lettering[page_no].extend(groups)
+
     pending_table = None
 
     def table_plan(element):
@@ -1666,7 +1683,8 @@ def layout_docx(docx_path: str | Path | WordDocument, font: GFont, ctx: Ctx | No
                     current.height -= current.before
                     current.before = 0.0
             y = layout_paragraph(ctx, para, y, bx, bw, default_pt=default_pt,
-                                 place_line=place_line, plan=current, page_break=page_break)
+                                 place_line=place_line, plan=current, page_break=page_break,
+                                 record_line=record_line if ctx.handwriting else None)
             previous_after = current.after
         elif child.tag == qn("w:tbl"):
             previous_after = 0.0
@@ -1705,6 +1723,11 @@ def layout_docx(docx_path: str | Path | WordDocument, font: GFont, ctx: Ctx | No
     pages: list[list[Stroke]] = []
     for i in range(len(marks) - 1):
         seg = ctx.strokes[marks[i] : marks[i + 1]]
+        if i in lettering:
+            # 段落边线、表格和图文混排行保持原位，也给相邻的手写行留出边界。
+            written = {id(st) for line in lettering[i] for g in line for st in g.strokes}
+            fixed = (st for st in seg if id(st) not in written)
+            style_page(lettering[i], boxes[i], ctx.handwriting, i, rules=fixed)
         clipped: list[Stroke] = []
         for st in seg:
             pts = [(x, yy) for x, yy in st.points
