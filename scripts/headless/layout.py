@@ -56,7 +56,8 @@ class Ctx:
 
     def __init__(self, font: GFont, page_w: float = 210.0, page_h: float = 297.0,
                  margin_l: float = 25.4, margin_r: float = 25.4,
-                 margin_t: float = 25.4, margin_b: float = 25.4):
+                 margin_t: float = 25.4, margin_b: float = 25.4,
+                 word_fidelity: bool = False):
         self.font = font
         self.page_w = page_w
         self.page_h = page_h
@@ -66,6 +67,8 @@ class Ctx:
         self.missing: list[str] = []
         self.jitter_pct: float = 0.0   # 0~10，逐字随机偏移/缩放/旋转
         self.flush_numbered = False
+        self.word_fidelity = word_fidelity  # 按原文样式和分页排版，旧表单保持原有行距与字宽
+        self._word_gutter = 0.0
         self.char_spacing_mm: float = 0.0
         self.punctuation_spacing_mm: float = 0.0
         self._rng = None
@@ -359,7 +362,7 @@ def wrap_runs(runs: list[tuple[str, float]], width_mm: float, ctx: Ctx) -> list[
 
 # ---------- 流式 token（文本/图片/形状/公式混排） ----------
 
-def _image_polylines(ctx: Ctx, blob: bytes, w: float, h: float):
+def _image_polylines(ctx: Ctx, blob: bytes, w: float, h: float, *, fixed_page=False):
     """图片 → 折线（SVG 矢量/图表线稿/地图排线/照片素描）；不画返回 None。"""
     try:
         import img2stroke as i2s
@@ -372,6 +375,10 @@ def _image_polylines(ctx: Ctx, blob: bytes, w: float, h: float):
         im = _Image.open(_io.BytesIO(blob))
         im.load()
         kind = i2s.classify_raster(im)
+        # Word 导出的彩色证件照常带纯色背景，不能因大色块被当作地图排线。
+        if (fixed_page and kind == "map" and im.format == "JPEG"
+                and im.convert("RGB").getcolors(4096) is None):
+            kind = "sketch"
         if kind == "sketch":
             if not ctx.draw_images:
                 return None
@@ -610,7 +617,7 @@ def _emit(tok, flow, anchors):
 
 
 def _collect_run_tokens(ctx: Ctx, r_el, para, default_pt: float, flow, anchors, max_w=None):
-    size = _run_size_mm(Run(r_el, para), default_pt)
+    size = _run_size_mm(Run(r_el, para), default_pt, ctx.word_fidelity)
     buf: list[str] = []
 
     def flush_text():
@@ -625,7 +632,8 @@ def _collect_run_tokens(ctx: Ctx, r_el, para, default_pt: float, flow, anchors, 
         elif tag == "tab":
             buf.append("\t")
         elif tag in ("br", "cr"):
-            buf.append("\n")
+            is_page = child.get(qn("w:type")) == "page" and ctx.word_fidelity
+            buf.append("\f" if is_page else "\n")
         elif tag == "drawing":
             flush_text()
             _emit(_drawing_atom(ctx, child, para, max_w), flow, anchors)
@@ -681,7 +689,7 @@ def _para_tokens(ctx: Ctx, para: Paragraph, default_pt: float, max_w=None):
 
 
 def _flow_lines(ctx: Ctx, tokens, width_mm: float, lf: float,
-                first_width_mm: float | None = None):
+                first_width_mm: float | None = None, *, word_body=False, tab_stops=False):
     """混排流 → 行列表：{items,width,ascent,advance}；item=('c',c,size,off)|('atom',atom,off)"""
     lines: list[dict] = []
     items: list = []
@@ -689,9 +697,9 @@ def _flow_lines(ctx: Ctx, tokens, width_mm: float, lf: float,
     line_width = width_mm if first_width_mm is None else first_width_mm
     keep_leading_space = True
 
-    def flush(explicit=False):
+    def flush(explicit=False, page_break=False):
         nonlocal items, cur_w, line_width, keep_leading_space
-        lines.append({"items": items, "width": cur_w})
+        lines.append({"items": items, "width": cur_w, "explicit": explicit, "page_break": page_break})
         items, cur_w = [], 0.0
         line_width = width_mm
         keep_leading_space = explicit
@@ -735,15 +743,24 @@ def _flow_lines(ctx: Ctx, tokens, width_mm: float, lf: float,
             cur_w += aw
             continue
         _, text, size = tok
-        for seg_i, seg in enumerate(text.split("\n")):
-            if seg_i:
-                flush(explicit=True)
+        for seg in re.split(r"([\n\f])", text):
+            if seg in ("\n", "\f"):
+                flush(explicit=True, page_break=seg == "\f")
+                continue
             for t in _tokens(expand_chars(seg, ctx)):
                 is_space = t.isspace()
                 if is_space and not items and not keep_leading_space:
                     continue
                 _fonts = [_pick_font(ctx, c) for c in t]
                 advs = [char_advance_mm(ctx, c, size, f) for c, f in zip(t, _fonts)]
+                if word_body:
+                    for k, c in enumerate(t):
+                        if c == "\t" and tab_stops:
+                            # 先度量文字，整行排好后才知道右制表位前应留多少空白。
+                            advs[k] = 0.0
+                        elif not c.isspace() and unicodedata.east_asian_width(c) in ("W", "F"):
+                            # 字库记录的是墨迹宽度，按它排“一、二”会比 Word 窄很多。
+                            advs[k] = max(advs[k], size * 0.90 + ctx.char_spacing_mm)
                 for k in range(len(t) - 1):
                     if _fonts[k] is _fonts[k + 1]:
                         advs[k] = digit_advance(ctx, t[k], t[k + 1], size, _fonts[k], advs[k])
@@ -777,9 +794,13 @@ def _flow_lines(ctx: Ctx, tokens, width_mm: float, lf: float,
     out = []
     for ln in lines:
         asc = desc = 0.0
-        for it in ln["items"]:
+        for i, it in enumerate(ln["items"]):
             if it[0] == "c":
                 sz = it[2]
+                if word_body and not it[1].isspace() and unicodedata.east_asian_width(it[1]) in ("W", "F"):
+                    gap = sz * 0.90 + ctx.char_spacing_mm - char_advance_mm(ctx, it[1], sz, it[4])
+                    if gap > 0:
+                        ln["items"][i] = (*it[:3], it[3] + gap / 2, it[4])
                 a = EM_TOP * sz / EM_UNITS
                 asc, desc = max(asc, a), max(desc, sz * lf - a)
             else:
@@ -831,12 +852,22 @@ def _draw_atom(ctx: Ctx, atom, x: float, baseline: float):
 
 # ---------- 段落 ----------
 
-def _run_size_mm(run, default_pt: float = 12.0) -> float:
+def _run_size_mm(run, default_pt: float = 12.0, word_fidelity: bool = False) -> float:
     """run 字号(mm)。文档自带字号按「字号」旋钮等比缩放（无字号则直接用旋钮值）。"""
-    if run.font.size is not None:
-        pt = run.font.size.pt * (default_pt / REF_PT)
-    else:
-        pt = default_pt
+    size = run.font.size
+    if word_fidelity and size is None:
+        # Word 常把整篇字号定义在「正文」或标题样式，run 本身没有 w:sz。
+        for style in (*_style_chain(run.style), *_style_chain(run._parent.style)):
+            size = style.font.size
+            if size is not None:
+                break
+        if size is None:
+            defaults = run.part.package.main_document_part.styles.element.find(
+                f"{qn('w:docDefaults')}/{qn('w:rPrDefault')}/{qn('w:rPr')}/{qn('w:sz')}"
+            )
+            if defaults is not None:
+                size = defaults.val
+    pt = size.pt * (default_pt / REF_PT) if size is not None else default_pt
     return pt * PT2MM
 
 
@@ -848,15 +879,19 @@ def _style_chain(style):
         style = style.base_style
 
 
-def _paragraph_geometry(para: Paragraph, size_mm: float):
-    """解析正文、段落样式及文档默认值中的缩进和对齐。"""
+def _paragraph_properties(para: Paragraph):
     properties = [para._p.pPr]
     properties.extend(style.element.find(qn("w:pPr")) for style in _style_chain(para.style))
     defaults = para.part.package.main_document_part.styles.element.find(
         f"{qn('w:docDefaults')}/{qn('w:pPrDefault')}/{qn('w:pPr')}"
     )
     properties.append(defaults)
-    properties = [p for p in properties if p is not None]
+    return [p for p in properties if p is not None]
+
+
+def _paragraph_geometry(para: Paragraph, size_mm: float):
+    """解析正文、段落样式及文档默认值中的缩进和对齐。"""
+    properties = _paragraph_properties(para)
 
     def indent_value(element, names):
         for name in names:
@@ -890,6 +925,7 @@ def _paragraph_geometry(para: Paragraph, size_mm: float):
     alignments = {
         "left": left_align, "right": right_align, "center": WD_ALIGN_PARAGRAPH.CENTER,
         "start": right_align if rtl else left_align, "end": left_align if rtl else right_align,
+        "both": WD_ALIGN_PARAGRAPH.JUSTIFY, "distribute": WD_ALIGN_PARAGRAPH.DISTRIBUTE,
     }
     return left or 0.0, right or 0.0, first or 0.0, alignments.get(align)
 
@@ -922,10 +958,85 @@ def _flush_section(flow):
     return None
 
 
+def _shared_gutter(doc):
+    """全篇用对称的左右缩进模拟纸边时，将公共部分交给预设，保留各段差值。"""
+    if doc.tables:
+        return 0.0
+    insets = []
+    for p in doc.paragraphs:
+        if not p.text.strip():
+            continue
+        pf = p.paragraph_format
+        if not pf.left_indent or not pf.right_indent:
+            return 0.0
+        insets.append((pf.left_indent.mm, pf.right_indent.mm))
+    if len(insets) < 2:
+        return 0.0
+    left, right = map(min, zip(*insets))
+    return left if left == right and left > 0 else 0.0
+
+
+def _tab_stops(para):
+    stops = {}
+    for pp in reversed(_paragraph_properties(para)):
+        for tab in pp.findall(f"{qn('w:tabs')}/{qn('w:tab')}"):
+            pos = tab.pos.mm
+            mode = tab.get(qn("w:val"))
+            if mode == "clear":
+                stops.pop(pos, None)
+            elif mode in ("left", "right", "center", "start", "end"):
+                stops[pos] = mode
+    return sorted(stops.items())
+
+
+def _apply_tabs(line, stops, origin, width):
+    """定位连续制表符后的一段文字，右/中制表位须扣除这段文字的宽度。"""
+    items = line["items"]
+    indexes = [i for i, it in enumerate(items) if it[0] == "c" and it[1] == "\t"]
+    offset = 0.0
+    for index, end in zip(indexes, indexes[1:] + [len(items)]):
+        x = items[index][3]
+        run_width = (items[end][3] if end < len(items) else line["width"]) - x
+        target = next(((pos - origin, mode) for pos, mode in stops if pos > origin + x + offset + 0.01), None)
+        if target is None:
+            shift = items[index][2] * 1.4
+        else:
+            pos, mode = target
+            fraction = {"center": 0.5, "right": 1, "end": 1}.get(mode, 0)
+            shift = pos - x - offset - fraction * run_width
+        offset += max(0.0, min(shift, width - line["width"] - offset))
+        for i in range(index + 1, end):
+            it = items[i]
+            items[i] = (*it[:3], it[3] + offset, *it[4:])
+    line["width"] += offset
+
+
+def _justify_line(line, slack):
+    """只拉开字间或词间空白，避免把连续数字、英文单词拆开。"""
+    items = line["items"]
+    gaps = [i for i in range(1, len(items))
+            if items[i][0] == items[i - 1][0] == "c" and (
+                items[i - 1][1].isspace()
+                or unicodedata.east_asian_width(items[i - 1][1]) in ("W", "F")
+                or unicodedata.east_asian_width(items[i][1]) in ("W", "F"))]
+    if not gaps:
+        return
+    gap = slack / len(gaps)
+    for n, (start, stop) in enumerate(zip(gaps, gaps[1:] + [len(items)]), 1):
+        for i in range(start, stop):
+            it = items[i]
+            items[i] = (*it[:3], it[3] + n * gap, *it[4:])
+    line["width"] += slack
+
+
 def _paragraph_lines(ctx: Ctx, para: Paragraph, flow, box_w: float,
                      default_pt: float, line_factor: float, *, body=False):
     size = next((tok[2] for tok in flow if tok[0] == "text" and tok[1].strip()), default_pt * PT2MM)
     left, right, first, align = _paragraph_geometry(para, size)
+    word_body = body and ctx.word_fidelity
+    if word_body:
+        left -= ctx._word_gutter
+        right -= ctx._word_gutter
     if body and ctx.flush_numbered:
         section = _flush_section(flow)
         if section is not None:
@@ -933,27 +1044,65 @@ def _paragraph_lines(ctx: Ctx, para: Paragraph, flow, box_w: float,
             left = first = 0.0
             align = WD_ALIGN_PARAGRAPH.LEFT
     width = box_w - left - right
-    lines = _flow_lines(ctx, flow, max(width, 1.0), line_factor, max(width - first, 1.0))
+    stops = _tab_stops(para) if word_body and any(t[0] == "text" and "\t" in t[1] for t in flow) else []
+    lines = _flow_lines(ctx, flow, max(width, 1.0), line_factor, max(width - first, 1.0),
+                        word_body=word_body, tab_stops=bool(stops))
     for index, line in enumerate(lines):
         inset = first if index == 0 else 0.0
+        if stops:
+            _apply_tabs(line, stops, left + inset + ctx._word_gutter, width - inset)
         slack = max(0.0, width - inset - line["width"])
         if align == WD_ALIGN_PARAGRAPH.CENTER:
             inset += slack / 2
         elif align == WD_ALIGN_PARAGRAPH.RIGHT:
             inset += slack
+        elif word_body and not stops and (
+            align == WD_ALIGN_PARAGRAPH.DISTRIBUTE or
+            (align == WD_ALIGN_PARAGRAPH.JUSTIFY and not line["explicit"] and index < len(lines) - 1)
+        ):
+            _justify_line(line, slack)
         line["left"] = left + inset
     return lines
 
 
-def _keep_with_next(para: Paragraph) -> bool:
-    keep = para.paragraph_format.keep_with_next
-    if keep is not None:
-        return keep
-    for style in _style_chain(para.style):
-        keep = style.paragraph_format.keep_with_next
-        if keep is not None:
-            return keep
+def _paragraph_flag(para: Paragraph, name: str) -> bool:
+    for pp in _paragraph_properties(para):
+        elem = pp.find(qn("w:" + name))
+        if elem is not None:
+            return elem.get(qn("w:val"), "1") not in ("0", "off", "false")
     return False
+
+
+def _keep_with_next(para: Paragraph) -> bool:
+    return _paragraph_flag(para, "keepNext")
+
+
+def _word_spacing(para, line_factor):
+    # w:spacing 是逐个属性覆盖。只写了段后的段落仍继承样式里的固定行距。
+    attrs = {}
+    border = None
+    for pp in reversed(_paragraph_properties(para)):
+        spacing = pp.find(qn("w:spacing"))
+        if spacing is not None:
+            attrs.update(spacing.attrib)
+        rule = pp.find(f"{qn('w:pBdr')}/{qn('w:bottom')}")
+        if rule is not None:
+            border = (float(rule.get(qn("w:space"), "0")) * PT2MM
+                      if rule.get(qn("w:val")) not in ("nil", "none") else None)
+    before = float(attrs.get(qn("w:before"), 0)) * PT2MM / 20
+    after = float(attrs.get(qn("w:after"), 0)) * PT2MM / 20
+    line = float(attrs.get(qn("w:line"), 0))
+    mode = attrs.get(qn("w:lineRule"), "auto")
+    minimum = 0.0
+    if line > 0:
+        if mode == "auto":
+            # Word 的单倍行距含字体上下留白，手写字库只有笔画高。
+            line_factor = 1.2 * line / 240
+        else:
+            minimum = line * PT2MM / 20
+            if mode == "exact":
+                line_factor = 1.0
+    return before, after, max(1.0, line_factor), minimum, border
 
 
 @dataclass
@@ -963,17 +1112,56 @@ class _ParagraphPlan:
     anchors: list
     lines: list
     height: float
+    border: float | None = None
+    min_lines: int = 0
+
+    @property
+    def initial_height(self):
+        if not self.min_lines:
+            return self.height
+        return self.before + sum(ln["advance"] for ln in self.lines[:self.min_lines])
 
 
 def _plan_paragraph(ctx, para, width, default_pt, line_factor=1.6):
-    pf = para.paragraph_format
-    before = pf.space_before.pt * PT2MM if pf.space_before else 0.
-    after = pf.space_after.pt * PT2MM if pf.space_after else 0.
-    lf = pf.line_spacing if isinstance(pf.line_spacing, float) else line_factor
+    if ctx.word_fidelity:
+        before, after, lf, minimum, border = _word_spacing(para, line_factor)
+    else:
+        pf = para.paragraph_format
+        before = pf.space_before.pt * PT2MM if pf.space_before else 0.
+        after = pf.space_after.pt * PT2MM if pf.space_after else 0.
+        lf = pf.line_spacing if isinstance(pf.line_spacing, float) else line_factor
+        minimum, border = 0., None
     flow, anchors = _para_tokens(ctx, para, default_pt, width)
     lines = _paragraph_lines(ctx, para, flow, width, default_pt, lf, body=True) if flow else []
-    advance = sum(ln["advance"] for ln in lines if ln["items"]) if flow else default_pt * PT2MM * lf
-    return _ParagraphPlan(before, after, anchors, lines, before + after + advance)
+    empty = max(minimum, default_pt * PT2MM * lf)
+    min_lines = 0
+    if ctx.word_fidelity:
+        # 发文字号行的浮动分隔线随文字一起移动，避免修改起笔位置后穿过标题。
+        if anchors and "\t" in para.text:
+            remaining = []
+            for kind, atom in anchors:
+                if (atom["kind"] == "shape" and atom["h"] < 0.1
+                        and atom["w"] > width / 2 and atom["polylines"]):
+                    border = max(border or 0, 2 * PT2MM)
+                else:
+                    remaining.append((kind, atom))
+            anchors = remaining
+        for ln in lines:
+            if ln["items"]:
+                ln["advance"] = max(ln["advance"], minimum)
+            elif not ln["page_break"]:
+                ln["advance"] = empty
+        if border is not None:
+            after = max(after, border)
+        if lines and not _paragraph_flag(para, "keepLines"):
+            min_lines = 2 if _paragraph_flag(para, "widowControl") else 1
+        if lines and lines[-1]["page_break"]:
+            after = 0.
+            following = para._p.getnext()
+            if following is None or following.tag == qn("w:sectPr"):
+                lines[-1]["page_break"] = False  # 末尾分页符没有要写的下一页
+    advance = sum(ln["advance"] for ln in lines) if flow else empty
+    return _ParagraphPlan(before, after, anchors, lines, before + after + advance, border, min_lines)
 
 
 def estimate_para_height(ctx: Ctx, para: Paragraph, box_w: float,
@@ -983,19 +1171,16 @@ def estimate_para_height(ctx: Ctx, para: Paragraph, box_w: float,
 
 def layout_paragraph(ctx: Ctx, para: Paragraph, y: float, box_l: float, box_w: float,
                      default_pt: float = 12.0, line_factor: float = 1.6,
-                     place_line=None, plan=None) -> float:
+                     place_line=None, plan=None, page_break=None) -> float:
     """测量与绘制共享换行、图片和字体选择，避免重复解析。"""
     plan = plan or _plan_paragraph(ctx, para, box_w, default_pt, line_factor)
-    anchors = plan.anchors
-    for _, a in anchors:
+    for _, a in plan.anchors:
         _draw_atom(ctx, a, a.get("x", box_l), a.get("y", y) + a.get("ascent", a["h"]))
     if not plan.lines:
         return y + plan.height
 
     y += plan.before
-    for ln in plan.lines:
-        if not ln["items"]:
-            continue
+    for line_index, ln in enumerate(plan.lines):
         start = len(ctx.strokes)
         x0 = box_l + ln["left"]
         baseline = y + ln["ascent"]
@@ -1011,12 +1196,26 @@ def layout_paragraph(ctx: Ctx, para: Paragraph, y: float, box_l: float, box_w: f
                 draw_char(ctx, it[1], x0 + it[3], baseline, it[2], it[4] if len(it) > 4 else None)
             else:
                 _draw_atom(ctx, it[1], x0 + it[3], baseline)
-        if place_line:
-            placed = place_line(start, box_l, y, ln["advance"])
+        if plan.border is not None and line_index == len(plan.lines) - 1:
+            left, right, _, _ = _paragraph_geometry(para, default_pt * PT2MM)
+            left -= ctx._word_gutter
+            right -= ctx._word_gutter
+            edge = y + ln["advance"] + plan.border
+            ctx.strokes.append(Stroke([(box_l + left, edge), (box_l + box_w - right, edge)]))
+        if place_line and ln["items"]:
+            need = ln["advance"]
+            if plan.min_lines == 2 and line_index == len(plan.lines) - 2 and not ln["page_break"]:
+                need += plan.lines[-1]["advance"]  # 不让段尾的最后一行单独翻页
+            placed = place_line(start, box_l, y, need)
             if placed is None:
                 return y
             y = placed
         y += ln["advance"]
+        if ln["page_break"] and page_break:
+            origin = page_break()
+            if origin is None:
+                return y
+            box_l, y = origin
     return y + plan.after
 
 
@@ -1337,6 +1536,7 @@ def layout_docx(docx_path: str | Path | WordDocument, font: GFont, ctx: Ctx | No
     """
     ctx = ctx or Ctx(font)
     doc = docx_path if isinstance(docx_path, WordDocument) else Document(str(docx_path))
+    ctx._word_gutter = _shared_gutter(doc) if ctx.word_fidelity else 0.0
     if boxes is None:
         boxes = [(ctx.ml, ctx.mt, ctx.content_w, ctx.page_h - ctx.mt - ctx.mb)]
     boxes = list(boxes)[:max_pages]
@@ -1392,6 +1592,9 @@ def layout_docx(docx_path: str | Path | WordDocument, font: GFont, ctx: Ctx | No
         ctx.strokes.extend(line)
         return by
 
+    def page_break():
+        return None if overflow(force=True) else (bx, by)
+
     pending_table = None
 
     def table_plan(element):
@@ -1403,6 +1606,7 @@ def layout_docx(docx_path: str | Path | WordDocument, font: GFont, ctx: Ctx | No
     pending_para = None
     para_seen = 0
     caption_table = None
+    previous_after = 0.0
     for child in doc.element.body.iterchildren():
         if truncated:
             break
@@ -1413,19 +1617,37 @@ def layout_docx(docx_path: str | Path | WordDocument, font: GFont, ctx: Ctx | No
                 continue  # 跳过首段（标题，表头题目栏已写）
             para_seen += 1
             caption_table = None
+            if ctx.word_fidelity and y > by and _paragraph_flag(para, "pageBreakBefore"):
+                if overflow(force=True):
+                    break
+                previous_after = 0.0
             if pending_para and pending_para[0] is child and pending_para[1] == bw:
                 current = pending_para[2]
             else:
                 current = _plan_paragraph(ctx, para, bw, default_pt)
             pending_para = None
+            if ctx.word_fidelity:
+                # 起笔位置已经由纸张预设指定。相邻段落按 Word 取段前与段后的较大值。
+                overlap = current.before if y == by else min(previous_after, current.before)
+                current.before -= overlap
+                current.height -= overlap
+                if (not current.anchors and current.border is None
+                        and not any(ln["page_break"] for ln in current.lines)
+                        and all(it[0] == "c" and it[1].isspace() for ln in current.lines for it in ln["items"])):
+                    y += current.height
+                    previous_after = current.after
+                    continue
             est = current.height
-            need = est
+            need = current.initial_height
             following = child.getnext()
             if following is not None and following.tag == qn("w:p") and _keep_with_next(para):
-                upcoming = _plan_paragraph(ctx, Paragraph(following, doc), bw, default_pt)
-                pending_para = following, bw, upcoming
-                if est + upcoming.height <= bh:
-                    need += upcoming.height
+                next_para = Paragraph(following, doc)
+                if not ctx.word_fidelity or not _paragraph_flag(next_para, "pageBreakBefore"):
+                    upcoming = _plan_paragraph(ctx, next_para, bw, default_pt)
+                    pending_para = following, bw, upcoming
+                    next_need = upcoming.initial_height
+                    if est + next_need <= bh:
+                        need = est + next_need
             if following is not None and following.tag == qn("w:tbl") and _keep_with_next(para):
                 plan = table_plan(following)
                 if plan.breaks:
@@ -1440,9 +1662,14 @@ def layout_docx(docx_path: str | Path | WordDocument, font: GFont, ctx: Ctx | No
                     break
                 if old_width != bw:
                     current = _plan_paragraph(ctx, para, bw, default_pt)
+                if ctx.word_fidelity:
+                    current.height -= current.before
+                    current.before = 0.0
             y = layout_paragraph(ctx, para, y, bx, bw, default_pt=default_pt,
-                                 place_line=place_line, plan=current)
+                                 place_line=place_line, plan=current, page_break=page_break)
+            previous_after = current.after
         elif child.tag == qn("w:tbl"):
+            previous_after = 0.0
             start = 0
             while not truncated:
                 plan = table_plan(child)

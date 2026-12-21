@@ -26,6 +26,7 @@ from gcode import (GCodeConfig, strokes_to_gcode, safe_lift_z,  # noqa: E402
 from gfont import GFont  # noqa: E402
 from layout import Ctx, Stroke, layout_docx  # noqa: E402
 from template import PaperTemplate, fill_sheet, pages_match  # noqa: E402
+from paper import check_presets, writing_box
 import formula as fx  # noqa: E402
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "scripts" / "headless" / "templates"
@@ -203,6 +204,7 @@ def main() -> int:
     tpath = (Path(args.live_template) if (args.live_template and Path(args.live_template).exists())
              else (TEMPLATES / "scau-report-16k.json"))
     td = json.loads(tpath.read_text(encoding="utf-8"))
+    check_presets(td)
     err = fx.validate_slots(td)  # 公式先校验（防写到纸上才发现语法错）
     if err:
         print(err, file=sys.stderr)
@@ -298,7 +300,8 @@ def main() -> int:
     # 逐份排版：表头 + 正文（每份独立 ctx，避免缺失项/笔画累积串扰）
     def make_ctx(fmix=None) -> Ctx:
         c = Ctx(font, page_w=tpl.paper_w, page_h=tpl.paper_h,
-                margin_l=0, margin_r=0, margin_t=0, margin_b=0)
+                margin_l=0, margin_r=0, margin_t=0, margin_b=0,
+                word_fidelity=td.get("layout_mode") == "flow")
         c.jitter_pct = args.jitter
         c.flush_numbered = not copy_mode and td.get("flush_numbered") is True
         c.char_spacing_mm = float(td.get("char_spacing_mm", 0.55))
@@ -316,29 +319,31 @@ def main() -> int:
     rendered = []  # (队列序号, 源路径, 页列表, 纸宽, 纸高)
     print(f"共 {len(reports)} 份报告，默认字库 {font_path.name}（各文件可按模板覆盖），抖动 {args.jitter}\n")
     truncated_files = set()
+    details = {}
+    incomplete = set()
     _tpl_names = ([x.strip() for x in args.tpl_list.split(",")] if args.tpl_list
                   else [""] * len(reports))
     for ri, rp0 in enumerate(reports, 1):
-        # 逐文件模板：空=照抄（无栏位表头，内容铺满纸面）
+        # “照抄”只跳过表头，已选择的纸张预设仍决定正文起点。
         tname = _tpl_names[ri - 1] if ri - 1 < len(_tpl_names) else "默认"
         copy_mode = (tname == "")
-        if copy_mode:
-            td_i = machine
-            tpl_i = PaperTemplate.from_dict(td_i)
-            _pw, _ph = float(td_i.get("paper_w", 190.0)), float(td_i.get("paper_h", 263.0))
-            boxes = [(5.0, 5.0, _pw - 10.0, _ph - 10.0)] * args.pages_per_report
-            print(f"  模式：照抄（内容铺纸，无表头栏位）")
-        else:
-            td_i = load_tpl_named(tname)
+        td_i = machine if copy_mode else load_tpl_named(tname)
+        if not copy_mode:
             err_i = fx.validate_slots(td_i)
             if err_i:
                 print(f"模板「{tname}」公式错：{err_i}（跳过 {rp0.name}）", file=sys.stderr)
                 continue
-            tpl_i = PaperTemplate.from_dict(td_i)
-            _bb = td_i["body"]
-            boxes = [(float(_bb["x"]), float(_bb["y"]), float(_bb["w"]), float(_bb["h"]))] * args.pages_per_report
-            print(f"  模式：模板「{tname}」")
-        td, tpl = td_i, tpl_i   # build_fields/fill_sheet 闭包取用
+        td, tpl = td_i, PaperTemplate.from_dict(td_i)
+        boxes = [writing_box(td, copy_mode)] * args.pages_per_report
+        fixed = (td.get("layout_mode") == "fixed" and rp0.suffix.lower() in (".doc", ".docx", ".pdf"))
+        label = "原版式" if fixed else ("照抄" if copy_mode else f"模板「{tname}」")
+        print(f"  模式：{label}，正文区 {boxes[0]} mm")
+        idx = _idx_of[ri - 1]
+        details[idx] = dict(paper_w=tpl.paper_w, paper_h=tpl.paper_h, box=boxes[0],
+                            paper_profile=td.get("paper_profile"), template=tname, layout=label,
+                            layout_mode=td.get("layout_mode"),
+                            draw_charts=bool(td.get("draw_charts", True)),
+                            draw_images=bool(td.get("draw_images", True)))
         # 逐文件字体：模板 font 字段 > --font > 配置默认
         _fname_i = args.font or str(td_i.get("font") or "") or (cfg.get("default_font") or "")
         if _fname_i != getattr(font, "_kenjoy_name", None):
@@ -363,11 +368,16 @@ def main() -> int:
             font.font_mix = _mix_i or None   # 单库即主字库，不另计组合
 
         try:
-            rp = kc.ensure_docx(rp0)   # .doc/.pdf 自动转 .docx
             doc = None
-            if rp0.suffix.lower() not in (".musicxml", ".mxl", ".xml", ".xmind"):
+            if fixed:
+                from kenjoy_fixed import fixed_pdf
+                from pageink import layout_fixed
+                rp = fixed_pdf(rp0)
+            elif rp0.suffix.lower() not in (".musicxml", ".mxl", ".xml", ".xmind"):
                 from docx import Document
-                doc = Document(str(rp))
+                doc = Document(str(kc.ensure_docx(rp0)))
+                if td.get("layout_mode") == "flow" and doc.element.body.xpath(".//w:txbxContent"):
+                    raise ValueError("文档含浮动文本框，请选择「原版式」保留其内容和位置")
         except Exception as e:
             print(f"转换失败 {rp0.name}：{e}（跳过，继续下一份）", file=sys.stderr)
             continue
@@ -383,13 +393,14 @@ def main() -> int:
                 f["专业班次"] = args.klass
             if args.date is not None:
                 f["日期"] = args.date
-            if not f.get("题目"):
+            if "题目" in tpl.slots and not f.get("题目"):
                 f["题目"] = rp0.stem  # 兼容：题目留空=文件名
             return f
 
         if not copy_mode:
             used_fields = {k: v for k, v in build_fields(1).items() if v}
-            print(f"  栏位[{ri}] {used_fields}")
+            if used_fields:
+                print(f"  栏位[{ri}] {used_fields}")
 
         _sfx = rp0.suffix.lower()
         if _sfx in (".musicxml", ".mxl") or (_sfx == ".xml"):
@@ -448,6 +459,8 @@ def main() -> int:
             heads = ({pn: [] for pn in range(1, args.pages_per_report + 1)} if copy_mode else
                      {pn: fill_sheet(tpl, ctx_r, build_fields(pn), jitter=args.jitter, page_no=pn)
                       for pn in range(1, args.pages_per_report + 1)})
+            if fixed:
+                return heads, layout_fixed(rp, ctx_r, boxes[0], args.pages_per_report)
             r = layout_docx(doc, font, ctx_r, potrace_exe=None,
                             max_pages=args.pages_per_report, boxes=boxes,
                             skip_first_para=not copy_mode and title_in_header(doc, tpl, used_fields),
@@ -488,6 +501,13 @@ def main() -> int:
             print("  兜底补字：" + " / ".join(
                 f"{_fbn.get(k, '?')} {v} 字" for k, v in _fbs.items()))
 
+        missing = sorted({ch for ch in res.missing if len(ch) == 1})
+        details[idx]["missing"] = missing
+        details[idx]["image_blanks"] = sum(m.startswith("[") for m in res.missing)
+        if missing:
+            print(f"  {rp0.name} 缺字：{''.join(missing)}", file=sys.stderr)
+            if fixed or ctx_r.word_fidelity:
+                incomplete.add(idx)
         pages = list(res.pages)
         if not pages:
             pages = [[]]
@@ -549,7 +569,7 @@ def main() -> int:
             secs = []
         manifest_files.append({"idx": ri2, "name": rp0.stem, "source": str(rp0),
                                "page_count": len(rpages), "ymarks": ymarks,
-                               "seconds": secs,
+                               "seconds": secs, **details[ri2],
                                "truncated": ri2 in truncated_files})
         if secs:
             print(f"  预计耗时 {rp0.stem}：" + " / ".join(f"{s // 60} 分 {s % 60:02d} 秒" for s in secs)
@@ -569,8 +589,11 @@ def main() -> int:
     unchanged = [item for item in previous_files if item["idx"] not in updated_indices
                  and item.get("source") not in new_sources]
     merged_files = sorted([*unchanged, *manifest_files], key=lambda item: item["idx"])
+    rendered_indices = {m["idx"] for m in manifest_files}
     kc.atomic_write_json(manifest_path, {
         "generated": datetime.now(timezone.utc).isoformat(), "files": merged_files,
+        "failed": [path.name for i, path in zip(_idx_of, reports)
+                   if i not in rendered_indices],
     })
     print(f"逐页预览：{pages_dir}（{len(manifest_files)} 份）")
 
@@ -658,6 +681,9 @@ def main() -> int:
     if args.preview_fast:
         print('（预览快速模式：跳过 G-code 生成）')
         return 0
+    if incomplete:
+        print("排版存在缺字，请配置兜底字库并重新预览。未生成机器指令。", file=sys.stderr)
+        return 2
     if truncated_files or len(rendered) != len(reports):
         print("有文件排版失败或被截断，请检查预览并调整页数或内容。未生成本次机器指令。", file=sys.stderr)
         return 2

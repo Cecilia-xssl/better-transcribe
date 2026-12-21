@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>写字机誊抄控制台</title>
+<link rel="icon" href="data:,">
 <style>
 *{box-sizing:border-box}
 body{margin:0;font:14px/1.55 "Segoe UI",system-ui,-apple-system,"Microsoft YaHei",sans-serif;background:#f4f5f7;color:#1c2128;
@@ -23,6 +24,23 @@ main{max-width:1440px;margin:18px auto;padding:0 20px;display:flex;flex-directio
 label.f{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#475467;white-space:nowrap}
 input[type=text]{border:1px solid #d0d5dd;border-radius:7px;padding:6px 9px;font-size:13px;background:#fff;color:#1c2128}
 input:focus{outline:2px solid #b2ccff;border-color:#84adff}
+.paperbar{display:flex;align-items:center;gap:12px 16px;flex-wrap:wrap;margin-bottom:13px}
+.papers{display:flex;flex-wrap:wrap;gap:4px;background:#f2f4f7;border-radius:9px;padding:4px}
+.papers button{font:inherit;font-size:13px;border:none;border-radius:6px;color:#475467;cursor:pointer;
+  background:transparent;padding:7px 14px;max-width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.papers button:hover{background:#e4e7ec}
+.papers button[aria-pressed=true]{background:#fff;color:#175cd3;box-shadow:0 1px 4px #10182824;font-weight:600}
+.paperbar select,.paperbar input{background:white;color:#344054;padding:6px 8px;font-size:13px;border-radius:7px;border:1px solid #d0d5dd}
+.paperbar span,.paperbar input{font-variant-numeric:tabular-nums}
+.paperbar input{width:72px}
+.paperbar .paperopts{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.paperbar #paperSize{min-width:89px}
+.paperbar .paperactions{display:flex;align-items:center;gap:8px;margin-left:auto}
+.paperbar #paperStatus{font-size:12px;color:#027a48}
+.paperbar #paperStatus.pending{color:#b54708}
+.paperbar label.f{font-size:13px}
+input:disabled{opacity:.52}
+@media(max-width:700px){.paperbar .paperactions{margin-left:0}.paperbar{gap:10px}.top{flex-wrap:wrap}}
 input.xs{width:52px}input.sm{width:66px}input.md{width:96px}input.wide{width:100%;min-width:200px}
 .btn{appearance:none;border:1px solid #d0d5dd;background:#fff;color:#1c2128;border-radius:7px;padding:7px 14px;font-size:13px;cursor:pointer;transition:background .12s,transform .12s,box-shadow .12s}
 .btn:hover{background:#f9fafb;transform:translateY(-1px);box-shadow:0 2px 8px rgba(16,24,40,.10)}
@@ -265,9 +283,30 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
 
 <main>
   <section class="card">
-    <h3>任务</h3>
+    <div class="paperbar" id="paperBar">
+      <div class="paperopts">
+        <strong>纸张</strong>
+        <div class="papers" id="papers" role="group" aria-label="纸张预设"></div>
+        <span class="hint" id="paperSize"></span>
+      </div>
+      <div class="paperopts">
+        <label class="f">正文起点　左 <input autocomplete="off" type="number" step="0.5" min="0" id="bx" aria-label="正文距左边 mm"></label>
+        <label class="f">上 <input autocomplete="off" type="number" step="0.5" min="0" id="by" aria-label="正文距上边 mm"> mm</label>
+        <select id="layoutMode" aria-label="排版方式">
+          <option value="fixed">原版式 · Word / PDF</option>
+          <option value="flow">重新排版</option>
+          <option value="report">实验表单</option>
+        </select>
+      </div>
+      <div class="paperactions">
+        <span id="paperStatus" role="status"></span>
+        <button class="btn" onclick="savePaper()">保存纸张</button>
+        <button class="btn" onclick="savePaperAs()">另存为…</button>
+      </div>
+    </div>
+    <div class="divider"></div>
     <div class="row">
-      <span class="hint">起点定位</span>
+      <span class="hint">誊抄进度</span>
       <label class="f">第 <input autocomplete="off" type="text" id="fr" class="xs" value="1" oninput="startChanged()"> 份文件</label>
       <label class="f">第 <input autocomplete="off" type="text" id="fp" class="xs" value="1" oninput="startChanged()"> 页</label>
       <label class="f">进度 <input autocomplete="off" type="text" id="fs" class="xs" value="0" oninput="startChanged()"> %</label>
@@ -392,15 +431,14 @@ table.slots input.sval.fx{font-family:Consolas,monospace;background:#fffbeb;bord
         <label class="f">纸张 <input autocomplete="off" type="text" id="pw" class="xs"> × <input autocomplete="off" type="text" id="ph" class="xs"> mm</label>
       </div>
       <div class="row">
-        <label class="f">正文区 x <input autocomplete="off" type="text" id="bx" class="xs"> y <input autocomplete="off" type="text" id="by" class="xs">
-          宽 <input autocomplete="off" type="text" id="bw" class="xs"> 高 <input autocomplete="off" type="text" id="bh" class="xs"></label>
+        <label class="f">正文区　宽 <input autocomplete="off" type="text" id="bw" class="xs"> 高 <input autocomplete="off" type="text" id="bh" class="xs"></label>
         <label class="f" title="基准字号：文档内各段字号按此值等比缩放（11 = 保持原文档字号）">字号 <input autocomplete="off" type="text" id="bpt" class="xs"> pt</label>
         <label class="f" title="给正文、数字和标点增加的字符间距">字距 <input autocomplete="off" type="text" id="charSpacing" class="xs"> mm</label>
         <label class="f" title="在字距之外，给标点和符号两侧增加的留白">标点留白 <input autocomplete="off" type="text" id="punctuationSpacing" class="xs"> mm</label>
         <label class="f" title="正文中的一、（一）和 1．等编号从正文左边界开始，保留普通段落缩进"><input type="checkbox" id="flushNumbered">分点顶格</label>
         <button class="btn mini" onclick="testBody()">测</button>
       </div>
-      <div class="hint" style="margin:2px 0 8px">正文区为默认编辑对象（不可删除），续写页已并入正文区</div>
+      <div class="hint" id="layoutHint" style="margin:2px 0 8px"></div>
       <div class="slots-scroll"><table class="slots" id="slotrows">
         <tr><th style="width:12%">栏位</th><th style="width:40%">值</th><th style="width:8%">x</th><th style="width:8%">y</th><th style="width:8%">字高</th><th style="width:8%">最宽</th><th style="width:10%">写入页</th><th style="width:6%">写</th><th style="width:6%"></th></tr>
       </table></div>
@@ -606,7 +644,7 @@ async function addFiles(fileList){
     else if(!j.ok){ uiAlert('导入失败: ' + (j.err || '')); }
   }
   if(paths.length){
-    const r = await api('queue-add', {paths: paths, tpl: tplData.default_queue_template || ''});
+    const r = await api('queue-add', {paths: paths, tpl: tplData.default_queue_template || '', follow_paper:true});
     setNote('已加入队列 ' + ((r && r.added) || 0) + ' 个文件');
     if(r.ok && r.added) autoPreview(true);
     if(!r.ok) setNote(r.err);
@@ -808,13 +846,17 @@ function pileCtxMenu(e){
   menu.style.left = Math.min(e.clientX, innerWidth - 180) + 'px';
   menu.style.top = Math.min(e.clientY, innerHeight - 120) + 'px';
 }
+function followsPaper(q){
+  return q.follow_paper ?? !Object.hasOwn(q, 'tpl');
+}
 function pileMenuTpl(){
   api('tpl-list').then(j => {
     const names = (j.names || []).map(nm =>
       '<div onclick="pileApplyTpl(\'' + String(nm).replace(/'/g, "\\'") + '\')">' +
       (nm === '' ? '照抄（无模板）' : (nm === '默认' ? '默认模板' : esc(nm))) + '</div>').join('');
     const menu = $('ctxmenu');
-    menu.innerHTML = '<div onclick="pileCtxBack()">← 返回</div><div class="sep"></div>' + names;
+    menu.innerHTML = '<div onclick="pileCtxBack()">← 返回</div><div class="sep"></div>' +
+      '<div onclick="pileApplyTpl(null)">跟随当前纸张</div>' + names;
     menu.hidden = false;
   });
 }
@@ -825,22 +867,37 @@ async function pileMenuDel(){
   $('ctxmenu').hidden = true;
   await pileBatchDel();
 }
+function queueBinding(name){
+  return {tpl:name ?? tplData.default_queue_template ?? '', follow_paper:name === null};
+}
 async function pileApplyTpl(name){
   $('ctxmenu').hidden = true;
   const idxs = [...pileSel];          // 先固化选中集（异步期间可能变化）
   for(const i of idxs){
-    await api('queue-set-tpl', {index: i, tpl: name});
-    if(queueData[i]) queueData[i].tpl = name;
+    await api('queue-set-tpl', {index:i, ...queueBinding(name)});
+    if(queueData[i]) Object.assign(queueData[i], queueBinding(name));
   }
   renderStacks();
   pileSync();
   autoPreview(false, idxs);           // 选中的每份都重排预览（原来只刷起点那份）
 }
 function previewIndex(manifest, file, queueIndex){
-  const exact = manifest.findIndex(entry => entry.source === file.path);
-  if(exact >= 0) return exact;
-  // 兼容旧清单。新清单按源路径区分同名文件。
-  return manifest.findIndex(entry => !entry.source && entry.idx === queueIndex + 1 && entry.name === file.name);
+  const index = manifest.findIndex(e => e.source === file.path ||
+    (!e.source && e.idx === queueIndex + 1 && e.name === file.name));
+  if(index < 0) return -1;
+  const m = manifest[index];
+  const tpl = followsPaper(file) ? tplData.default_queue_template || '' : file.tpl || '';
+  if(m.template !== tpl) return -1;
+  if(tpl !== '默认' && tpl !== '' && tpl !== 'default') return index;
+  // 不展示上一种纸张、起点或排版模式的旧预览。
+  if(m.draw_images !== $('dimg').checked || m.draw_charts !== $('dchart').checked ||
+     m.paper_profile !== tplData.paper_profile || m.layout_mode !== $('layoutMode').value ||
+     m.paper_w !== +$('pw').value || m.paper_h !== +$('ph').value ||
+     !['bx','by','bw','bh'].every((key,i) => m.box?.[i] === +$(key).value)) return -1;
+  return index;
+}
+function needsPreview(){
+  return queueData.some((q,i) => previewIndex(stackData?.files || [], q, i) < 0);
 }
 function pileClick(i){
   if(dragMoved || suppressClick){ dragMoved = false; suppressClick = false; return; }
@@ -852,6 +909,7 @@ function pileClick(i){
   if(!q) return;
   const man = (stackData && stackData.files) || [];
   const j = previewIndex(man, q, i);
+  if(stackData?.failed?.includes(q.path.split(/[\\/]/).pop())){ setNote('该文件排版失败，请查看日志。'); return; }
   if(j >= 0){ openViewer(j); }
   else { uiAlert('「' + q.name + '」的预览正在生成，请稍候再点'); }
 }
@@ -870,12 +928,13 @@ async function runOp(op){
   if(!j.ok) uiAlert('失败: '+(j.err||''));
   refresh();
 }
-let previewTimer = null;
-async function autoPreview(full, onlyIdx){
+let previewTimer = null, openAfterPreview = false;
+async function autoPreview(full, onlyIdx, open = true){
   // 队列变化后自动生成预览（合并短时间内的连续导入）
   // full=手动全量；否则只重排指定文件（默认=起点文件）
   clearTimeout(previewTimer);
   previewTimer = setTimeout(async () => {
+    if(!validPaper(false)){ setNote('请检查起笔位置和正文宽高。'); return; }
     $('importNote').innerHTML = '<span class="spin"></span>正在生成预览…';
     const body = taskBody();
     if(!full){
@@ -883,13 +942,16 @@ async function autoPreview(full, onlyIdx){
                  : [Math.max(0, startState().rep - 1)];
       body.only_idx = idxs;
     }
+    openAfterPreview = open;
     const j = await api('preview', body);
-    if(j.busy){ autoPreview(true); return; }
+    if(j.busy){ autoPreview(true, null, open); return; }
     if(!j.ok) setNote('预览失败 ' + (j.err || ''));
   }, 500);
 }
 async function startFrom(){
-  if(dirty){
+  if(!validPaper()) return;
+  if(machineChanged()){ uiAlert('请先确认机器预设的改动，再开始誊抄。'); return; }
+  if(dirty || paperDirty){
     if(!(await uiConfirm('设计有未保存更改。先保存设计并开始？'))) return;
     const ok = await saveDesign(true);
     if(!ok) return;
@@ -952,10 +1014,14 @@ async function loadStacks(){
     const firstLoad = stackData === null;
     stackTs = j.ts; stackData = j;
     renderStacks();
-    if(j.files.some(f => f.truncated)) setNote('预览已截断，请调整字号或增加页数后重新预览。');
+    if(j.failed?.length) setNote('排版失败，请查看日志　' + j.failed.join('、'));
+    else if(j.files.some(f => f.missing?.length)) setNote('预览有缺字，请更换或补充字库　' + [...new Set(j.files.flatMap(f => f.missing || []))].join(''));
+    else if(j.files.some(f => f.truncated)) setNote('预览已截断，请调整字号或增加页数后重新预览。');
+    else if(j.files.some(f => f.image_blanks)) setNote('部分图片已留白，请核对绘制选项和预览。');
     else if(!firstLoad || j.ts) setNote('');  // 预览生成完成，清加载提示
     // 生成预览后自动跳到当前起点位置（首屏只渲染不弹层）
-    if(!firstLoad && j.files.length){
+    if(!firstLoad && openAfterPreview && j.files.length && !needsPreview()){
+      openAfterPreview = false;
       const s = startState();
       const i = stackData.files.findIndex(f => f.idx === s.rep);
       openViewer(i >= 0 ? i : 0);
@@ -1002,7 +1068,7 @@ function renderStacks(){
         ${cards}
         <div class="wm">#${i + 1}</div>
         <div class="tplbadge ${q.tpl ? 'on' : ''}" onclick="tplPick(${i}, event)"
-             title="点击切换该文件的誊抄模板">${q.tpl ? esc(q.tpl) : '照抄'}</div>
+             title="点击切换该文件的誊抄模板">${followsPaper(q) ? esc(tplData.paper_profile) : esc(q.tpl || '照抄')}</div>
       </div>
       <div class="pile-name">${esc(q.name)}</div>
       <div class="pile-pages">${m ? m.page_count + ' 页' + fmtDurSuffix(m) + (m.truncated ? ' · 已截断，暂停输出' : '') : '未预览'}</div>
@@ -1042,8 +1108,9 @@ function drawViewer(){
   const st = pageState(f.idx, viewer.p);
   const hl = $('ovHl'), line = $('ovHlLine'), badge = $('ovBadge'), veil = $('ovVeil');
   const d = collectTpl();
-  const bodyTop = d.body.y / Math.max(1, d.paper_h) * 100;
-  const bodyH = d.body.h / Math.max(1, d.paper_h) * 100;
+  const pageH = Math.max(1, f.paper_h || d.paper_h);
+  const bodyTop = (f.box?.[1] ?? d.body.y) / pageH * 100;
+  const bodyH = (f.box?.[3] ?? d.body.h) / pageH * 100;
   hl.hidden = true; line.hidden = true; badge.hidden = true; veil.hidden = true;
   if(st === 'done'){
     hl.hidden = false; hl.style.top = '0'; hl.style.height = '100%';
@@ -1057,7 +1124,7 @@ function drawViewer(){
       const t = Math.max(0, Math.min(100, s.pct)) / 10;
       const i = Math.min(ym.length - 2, Math.floor(t));
       const y = ym[i] + (ym[i + 1] - ym[i]) * (t - i);   // 笔画进度→真实 y
-      doneTo = Math.max(bodyTop, Math.min(100, y / Math.max(1, d.paper_h) * 100));
+      doneTo = Math.max(bodyTop, Math.min(100, y / pageH * 100));
     }else{
       doneTo = bodyTop + bodyH * s.pct / 100;
     }
@@ -1080,8 +1147,109 @@ document.addEventListener('keydown', e => {
   else if(e.key === 'ArrowRight' || e.key === 'ArrowDown') viewStep(1);
 });
 
+/* ---------- 主界面纸张预设 ---------- */
+let paperDirty = false, paperBaseline = null;
+const preferredBox = {};
+// 输入较大的起点时先收窄可写区，往回调仍可恢复原先的宽高。
+for(const [pos,extent,side] of [['bx','bw','pw'],['by','bh','ph']]){
+  $(pos).addEventListener('focus', () => { preferredBox[pos] = num($(extent).value); });
+  $(pos).addEventListener('input', () => {
+    const left = num($(side).value) - num($(pos).value);
+    if(left > 0 && preferredBox[pos] > 0) $(extent).value = r2(Math.min(preferredBox[pos],left));
+  });
+}
+const paperKeys = ['paper_w','paper_h','body','slots','bg_image','skip','body_pt',
+  'char_spacing_mm','punctuation_spacing_mm','flush_numbered','with_headers','layout_mode','default_queue_template'];
+function paperSnapshot(d){
+  return Object.fromEntries(paperKeys.map(k => [k,d[k]]));
+}
+function drawPaperBar(){
+  const names = new Set(['实验报告纸', 'A4 纸', tplData.paper_profile, ...Object.keys(tplData.paper_profiles)]);
+  $('papers').replaceChildren();
+  for(const name of names){
+    if(name !== tplData.paper_profile && !Object.hasOwn(tplData.paper_profiles, name)) continue;
+    const b = document.createElement('button');
+    b.textContent = name;
+    b.setAttribute('aria-pressed', String(name === tplData.paper_profile));
+    b.onclick = () => selectPaper(name);
+    $('papers').append(b);
+  }
+  paperOptions();
+}
+function paperOptions(){
+  $('paperSize').textContent = $('pw').value + ' × ' + $('ph').value + ' mm';
+  const fixed = $('layoutMode').value === 'fixed';
+  for(const id of ['bpt','charSpacing','punctuationSpacing','flushNumbered','withHeaders']) $(id).disabled = fixed;
+  $('layoutHint').textContent = fixed ? 'Word 和 PDF 沿用原稿换行、分页和页眉页脚，整份等比放入正文区。调字号和字距可选「重新排版」。'
+    : '正文区从上方设置的起点开始，每页位置相同。';
+}
+function rememberPaper(){
+  paperBaseline = paperSnapshot(collectTpl());
+  paperDirty = false;
+  $('paperStatus').textContent = '';
+  $('paperStatus').className = '';
+  drawPaperBar();
+}
+function paperChanged(){
+  paperDirty = true;
+  $('paperStatus').textContent = '未保存';
+  $('paperStatus').className = 'pending';
+  paperOptions();
+  renderTpl();
+  clearTimeout(_prevTimer);
+  renderStacks();
+  if(queueData.length) autoPreview(true, null, false);
+}
+function selectPaper(name, clone = false){
+  if(name === tplData.paper_profile || !validPaper()) return;
+  const d = collectTpl();
+  const profiles = {...d.paper_profiles};
+  const next = clone ? paperSnapshot(d) : profiles[name];
+  if(!next) return;
+  // 另存时让原纸张回到本轮编辑前的状态。普通切换保留两边尚未保存的修改。
+  profiles[d.paper_profile] = clone ? paperBaseline : paperSnapshot(d);
+  delete profiles[name];
+  const shared = {...d};
+  for(const key of paperKeys) delete shared[key];
+  tplData = {...shared, ...next, paper_profile:name, paper_profiles:profiles};
+  fillForm(tplData);
+  rememberPaper();
+  tplPan = {x:0,y:0};
+  closeViewer();
+  paperChanged();
+}
+async function savePaper(){
+  const d = collectTpl();
+  if(!validPaper()) return;
+  const data = {...paperSnapshot(d), paper_profile:d.paper_profile, paper_profiles:d.paper_profiles};
+  const j = await api('save-paper', data);
+  if(!j.ok){ uiAlert('纸张保存失败　' + esc(j.err || '')); return; }
+  if(tplData.paper_profile === d.paper_profile && JSON.stringify(paperSnapshot(collectTpl())) === JSON.stringify(paperSnapshot(d))){
+    rememberPaper();
+    $('paperStatus').textContent = '已保存';
+  }
+}
+async function savePaperAs(){
+  if(!validPaper()) return;
+  const name = (await uiPrompt('纸张名称', '', '另存纸张'))?.trim();
+  if(!name) return;
+  if(name === tplData.paper_profile || Object.hasOwn(tplData.paper_profiles, name) || name === '__proto__'){
+    uiAlert('已有同名纸张，请换一个名称。'); return;
+  }
+  selectPaper(name, true);
+  await savePaper();
+}
+function validPaper(show = true){
+  const [x,y,w,h,pw,ph] = ['bx','by','bw','bh','pw','ph'].map(k => parseFloat($(k).value));
+  const ok = [x,y,w,h,pw,ph].every(Number.isFinite) && Math.min(x,y) >= 0 && Math.min(w,h) > 0
+      && x+w <= pw+1e-6 && y+h <= ph+1e-6;
+  if(!ok && show) uiAlert('正文区超出纸张或数值不完整，请检查起笔位置和正文宽高。');
+  return ok;
+}
+
 /* ---------- 模板表单 ---------- */
 function fillForm(d){
+  $('layoutMode').value = d.layout_mode || 'report';
   if($('bpt')) $('bpt').value = d.body_pt != null ? d.body_pt : 11;
   $('flushNumbered').checked = d.flush_numbered === true;
   $('charSpacing').value = d.char_spacing_mm ?? 0.55;
@@ -1305,15 +1473,16 @@ function tplPick(i, e){
   if(!q) return;
   api('tpl-list').then(j => {
     const names = (j.names || []).map(n => {
-      const label = n === '' ? '照抄（无模板）' : (n === '默认' ? '默认模板' : n);
-      const cur = (q.tpl || '') === n ? ' cur' : '';
+      const label = n === '' ? '照抄（无模板）' : (n === '默认' ? '默认模板' : esc(n));
+      const cur = !followsPaper(q) && (q.tpl || '') === n ? ' cur' : '';
       const x = (n === '' || n === '默认') ? '' :
         ' <b class="delx" data-name="' + esc(n) + '" title="删除模板">×</b>';
       return '<div class="tplitem' + cur + '" data-name="' + esc(n) + '">' + label + x + '</div>';
     }).join('');
     const menu = $('ctxmenu');
     menu.innerHTML = '<div onclick="tplSaveAs()">＋ 另存当前设计为新模板…</div><div class="sep"></div>' +
-      names;
+      '<div class="follow' + (followsPaper(q) ? ' cur' : '') + '">跟随当前纸张</div>' + names;
+    menu.querySelector('.follow').onclick = () => tplSet(i, null);
     menu.hidden = false;
     menu.querySelectorAll('.tplitem').forEach(el => {
       el.addEventListener('click', ev => {
@@ -1409,9 +1578,9 @@ function tplMarqueeStart(e, menu){
 }
 async function tplSet(i, name){
   $('ctxmenu').hidden = true;
-  const j = await api('queue-set-tpl', {index: i, tpl: name});
+  const j = await api('queue-set-tpl', {index:i, ...queueBinding(name)});
   if(!j.ok){ uiAlert('设置失败: ' + (j.err || '')); return; }
-  if(queueData[i]) queueData[i].tpl = name;
+  if(queueData[i]) Object.assign(queueData[i], queueBinding(name));
   renderStacks();
   autoPreview(false, [i]);
 }
@@ -1869,7 +2038,16 @@ function refreshPreviewNow(){
   autoPreview(true);   // 手动=全量
 }
 document.addEventListener('input', e => {
-  if(e.target.closest('#contentCard') || e.target.closest('#row-off') || e.target.closest('#row-tilt')
+  if(['dimg','dchart'].includes(e.target.id)){
+    renderStacks();
+    if(queueData.length) autoPreview(true, null, false);
+    return;
+  }
+  if(e.target.closest('#contentCard, #paperBar') || e.target.id === 'withHeaders'){
+    paperChanged();
+    return;
+  }
+  if(e.target.closest('#row-off') || e.target.closest('#row-tilt')
      || e.target.closest('#row-mach')) markPreviewDirty();
 });
 // 字体块：参数改变且焦点离开字体块（含其附属弹层/菜单）后才触发预览刷新
@@ -1911,7 +2089,8 @@ async function fontPicked(ev){
 async function tplSaveAs(){
   const nm = await uiPrompt('另存当前模板为（存入模板库，供各文件绑定）', '');
   if(nm == null || !nm.trim()) return;
-  const j = await api('tpl-save-as', {name: nm.trim(), tpl: collectTpl()});
+  const {paper_profiles, ...tpl} = collectTpl();
+  const j = await api('tpl-save-as', {name: nm.trim(), tpl});
   if(!j.ok){ uiAlert('保存失败: ' + (j.err || '')); return; }
   uiAlert('已存入模板库：' + j.name + '（纸堆徽章处可为各文件绑定）');
 }
@@ -1978,6 +2157,8 @@ function collectSlots(){
 }
 function collectTpl(){
   return {
+    paper_profile: tplData.paper_profile, paper_profiles: tplData.paper_profiles,
+    layout_mode: $('layoutMode').value,
     default_queue_template: tplData.default_queue_template || '',
     paper_w: num($('pw').value, 165), paper_h: num($('ph').value, 230),
     bg_image: bgImage || '',
@@ -2021,6 +2202,7 @@ function machineChanged(){
   return false;
 }
 async function saveDesign(silent){
+  if(!validPaper()) return false;
   if(machineChanged()){
     uiAlert('机器预设有未确认的改动：请先在「机器预设」栏完成失焦复输确认（或还原原值）再保存设计。');
     return false;
@@ -2029,6 +2211,7 @@ async function saveDesign(silent){
   const j = await api('template', collectTpl());
   if(!j.ok){ uiAlert('失败: ' + (j.err||'')); return false; }
   dirty = false;
+  rememberPaper();
   if(!silent) uiAlert('设计已保存');
   return true;
 }
@@ -2375,12 +2558,15 @@ function importDesign(){
   const f = $('importFile').files[0];
   if(!f) return;
   const rd = new FileReader();
-  rd.onload = () => {
+  rd.onload = async () => {
     try{
-      const d = JSON.parse(rd.result);
+      let d = JSON.parse(rd.result);
       if(!d.paper_w || !d.slots){ uiAlert('不是有效的设计 JSON（缺 paper_w / slots）'); return; }
+      d = await api('paper-init', d);
       tplData = d;
       fillForm(d);
+      rememberPaper();
+      paperChanged();
       machineSnap = snapshotMachine();   // 导入=显式意图：机器值视为已确认，免复输
       dirty = true;
       renderTpl();
@@ -2561,6 +2747,7 @@ $('tplsvg').addEventListener('pointerup', e => {
     }
   }
   if(drag && drag.el !== 'pan') snapAfter(drag.el, drag.name);
+  if(drag && /^(body|slot)/.test(drag.el)) paperChanged();
   drag = null;
   viewFrozen = null;
   renderTpl();
@@ -2571,6 +2758,7 @@ $('tplsvg').addEventListener('pointercancel', () => { drag = null; viewFrozen = 
 async function boot(){
   tplData = await (await fetch('/api/template')).json();
   fillForm(tplData);
+  rememberPaper();
   machineSnap = snapshotMachine();
   dirty = false;
   renderTpl();
@@ -2628,6 +2816,8 @@ async function boot(){
   const stopPan = () => { clearTimeout(pressTimer); panning = null; };
   wrap.addEventListener('pointerup', stopPan);
   wrap.addEventListener('pointercancel', stopPan);
+  await Promise.all([loadQueue(), loadStacks()]);
+  if(needsPreview()) autoPreview(true, null, false);
   refresh();
   setInterval(refresh, 2500);
 }

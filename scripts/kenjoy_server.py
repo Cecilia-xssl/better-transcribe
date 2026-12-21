@@ -30,6 +30,7 @@ HEADLESS = SKILL / "scripts" / "headless"
 if str(HEADLESS) not in sys.path:
     sys.path.insert(0, str(HEADLESS))
 from gcode import GCodeConfig
+from paper import check_presets, paper_fields, queue_template, with_presets
 
 _data_lock = threading.RLock()
 _preview_proc = None
@@ -131,6 +132,7 @@ def _save_template(td: dict) -> None:
 
 def _valid_template(td: dict) -> str | None:
     try:
+        check_presets(td)
         float(td["paper_w"]), float(td["paper_h"])
         if not 0 <= float(td.get("char_spacing_mm", 0)) <= 2:
             return "字距须在 0 到 2 mm 内"
@@ -185,7 +187,8 @@ def _task_args(body: dict) -> list[str]:
         args: list[str] = []
         for item in q:
             args += ["--file", str(item["path"])]
-        tlist = ",".join(str(x.get("tpl") or "") for x in q)
+        design = body.get("tpl") or _load_template()
+        tlist = ",".join(queue_template(x, design) for x in q)
         # 清单必须与 --file 同序对齐；全为照抄（空串）也要传，
         # 否则 transcribe 回落到「默认」模板，照抄批量变模板批量
         args += ["--tpl-list", tlist]
@@ -406,22 +409,24 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path.startswith("/api/stacks"):
             pd = _latest_pages_dir()
             files = []
+            failed = []
             ts = 0
             if pd:
                 try:
                     m = json.loads((pd / "manifest.json").read_text(encoding="utf-8"))
                     files = m.get("files") or []
+                    failed = m.get("failed") or []
                     ts = (pd / "manifest.json").stat().st_mtime_ns // 1000
                 except Exception:
                     files = []
-            self._json({"files": files, "ts": ts})
+            self._json({"files": files, "failed": failed, "ts": ts})
         elif self.path.startswith("/api/queue"):
             try:
                 self._json({"files": _queue_load()})
             except (OSError, ValueError) as exc:
                 self._json({"ok": False, "err": f"读取队列失败 {exc}"}, 500)
         elif self.path.startswith("/api/template"):
-            self._json(_load_template())
+            self._json(with_presets(_load_template()))
         elif self.path.startswith("/page.png"):
             q = self.path.split("?", 1)[1] if "?" in self.path else ""
             img = ""
@@ -464,7 +469,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise ValueError("请求体必须为对象")
             op = self.path.strip("/").split("/")[-1]
-            locked = op.startswith(("queue-", "save-")) or op in ("start", "resume", "preview")
+            locked = op.startswith(("queue-", "save-")) or op in ("start", "resume", "preview", "template")
             with _data_lock if locked else nullcontext():
                 self._post(op, body)
         except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -490,7 +495,8 @@ class Handler(BaseHTTPRequestHandler):
                     args = []
                     for i0 in _picks:
                         args += ["--file", str(_q[i0]["path"])]
-                    _tl = [str(_q[i0].get("tpl") or "") for i0 in _picks]
+                    design = body.get("tpl") or _load_template()
+                    _tl = [queue_template(_q[i0], design) for i0 in _picks]
                     # 与 --file 同序对齐；全为空串=逐份照抄，也必须传，否则回落默认模板
                     args += ["--tpl-list", ",".join(_tl)]
                     args += ["--file-idx", ",".join(str(i0 + 1) for i0 in _picks)]
@@ -591,7 +597,8 @@ class Handler(BaseHTTPRequestHandler):
                 sp = str(p)
                 if sp and sp not in have and Path(sp).is_file():
                     q.append({"path": sp, "name": Path(sp).stem,
-                              "tpl": str(body.get("tpl") or "")})
+                              "tpl": str(body.get("tpl") or ""),
+                              "follow_paper": bool(body.get("follow_paper"))})
                     have.add(sp)
                     n += 1
             _queue_save(q)
@@ -624,6 +631,7 @@ class Handler(BaseHTTPRequestHandler):
             q = _queue_load()
             if 0 <= i < len(q):
                 q[i]["tpl"] = str(body.get("tpl") or "")
+                q[i]["follow_paper"] = bool(body.get("follow_paper"))
                 _queue_save(q)
                 self._json({"ok": True})
             else:
@@ -881,6 +889,19 @@ class Handler(BaseHTTPRequestHandler):
                                capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=30)
             self._json({"ok": r.returncode == 0, "err": r.stderr.strip()[:200] or None})
+        elif op == "paper-init":
+            self._json(with_presets(body))
+        elif op == "save-paper":
+            # 仅保存纸张版式，避免顺带覆盖未确认的机器参数或用户字库。
+            td = _load_template()
+            td.update(paper_fields(body), paper_profile=body["paper_profile"],
+                      paper_profiles=body["paper_profiles"])
+            err = _valid_template(td)
+            if err:
+                self._json({"ok": False, "err": err})
+            else:
+                _save_template(td)
+                self._json({"ok": True})
         elif op == "template":
             err = _valid_template(body)
             if err:
